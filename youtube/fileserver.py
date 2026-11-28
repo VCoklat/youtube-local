@@ -81,6 +81,15 @@ def ensure_config():
     config_path = os.path.join(wd, 'config.yaml')
     admin_password_file = os.path.join(wd, 'admin-password.txt')
     if os.path.exists(config_path):
+        # configs written by older versions used "database.db", which newer
+        # FileBrowser releases reserve for the legacy (v1) database
+        with open(config_path, encoding='utf-8') as f:
+            text = f.read()
+        legacy = os.path.join(wd, 'database.db')
+        if 'database.db"' in text and not os.path.exists(legacy):
+            text = text.replace('database.db"', 'filebrowser.sqlite"')
+            with open(config_path, 'w', encoding='utf-8') as f:
+                f.write(text)
         return config_path, None
 
     shared = settings.file_server_path.strip() or os.path.join(
@@ -120,7 +129,7 @@ auth:
       adminPassword: {password}
 '''.format(port=settings.file_server_port, base=BASE_PATH,
            cache=_yaml_str(os.path.join(wd, 'cache')),
-           db=_yaml_str(os.path.join(wd, 'database.db')),
+           db=_yaml_str(os.path.join(wd, 'filebrowser.sqlite')),
            shared=_yaml_str(shared), password=_yaml_str(password))
     with open(config_path, 'w', encoding='utf-8') as f:
         f.write(config)

@@ -148,7 +148,25 @@ class ImageCache:
                 self.total -= len(evicted[0])
 
 
-image_cache = ImageCache(max(0, settings.image_cache_mb) * 1024 * 1024)
+class _LazyImageCache:
+    '''Created on first use, so importing util never needs settings to be
+    fully loaded (avoids a circular import).'''
+    _cache = None
+
+    def _get(self):
+        if self._cache is None:
+            self._cache = ImageCache(
+                max(0, settings.image_cache_mb) * 1024 * 1024)
+        return self._cache
+
+    def get(self, key):
+        return self._get().get(key)
+
+    def put(self, key, value):
+        return self._get().put(key, value)
+
+
+image_cache = _LazyImageCache()
 
 class TorManager:
     MAX_TRIES = 3
