@@ -1,0 +1,23 @@
+:root {
+  --background: #f5f5f5;
+  --alt-background: #ddd;
+  --surfacePrimary: #ebebeb;
+  --surfaceSecondary: lightgray;
+  --textPrimary: #546e7a;
+  --textSecondary: gray;
+  --divider: rgb(176 176 176 / 50%);
+  --iconBackground: #ddd;
+  --activeWhiteIcon: gray;
+}
+
+.dark-mode {
+  --background: #141d24;
+  --alt-background: #283136;
+  --surfacePrimary: #20292f;
+  --surfaceSecondary: #3a4147;
+  --divider: rgb(255 255 255 / 12%);
+  --textPrimary: rgb(255 255 255 / 87%);
+  --textSecondary: rgb(255 255 255 / 60%);
+  --iconBackground: #171718;
+  --activeWhiteIcon: white;
+}

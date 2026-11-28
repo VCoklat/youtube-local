@@ -1,0 +1,969 @@
+package web
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gtsteffaniak/go-logger/logger"
+	"golang.org/x/net/webdav"
+
+	"github.com/gtsteffaniak/filebrowser/backend/internal/activity"
+	"github.com/gtsteffaniak/filebrowser/backend/internal/adapters/fs/files"
+	"github.com/gtsteffaniak/filebrowser/backend/internal/adapters/fs/fileutils"
+	"github.com/gtsteffaniak/filebrowser/backend/internal/database/access"
+	activitydb "github.com/gtsteffaniak/filebrowser/backend/internal/database/activity"
+	"github.com/gtsteffaniak/filebrowser/backend/internal/database/users"
+	commonerrors "github.com/gtsteffaniak/filebrowser/backend/internal/errors"
+	"github.com/gtsteffaniak/filebrowser/backend/internal/quota"
+	"github.com/gtsteffaniak/filebrowser/backend/internal/state"
+	"github.com/gtsteffaniak/filebrowser/backend/internal/utils"
+	"github.com/gtsteffaniak/filebrowser/backend/pkg/indexing"
+	"github.com/gtsteffaniak/filebrowser/backend/pkg/indexing/iteminfo"
+	"github.com/gtsteffaniak/filebrowser/backend/pkg/settings"
+)
+
+// fileInfoWrapper wraps iteminfo.ItemInfo to implement os.FileInfo
+type fileInfoWrapper struct {
+	iteminfo.ItemInfo
+}
+
+func (f *fileInfoWrapper) Name() string       { return f.ItemInfo.Name }
+func (f *fileInfoWrapper) Size() int64        { return f.ItemInfo.Size }
+func (f *fileInfoWrapper) Mode() os.FileMode  { return f.mode() }
+func (f *fileInfoWrapper) ModTime() time.Time { return f.ItemInfo.ModTime }
+func (f *fileInfoWrapper) IsDir() bool        { return f.Type == "directory" }
+func (f *fileInfoWrapper) Sys() interface{}   { return nil }
+
+func (f *fileInfoWrapper) mode() os.FileMode {
+	if f.IsDir() {
+		return os.ModeDir | fileutils.PermDir
+	}
+	return fileutils.PermFile
+}
+
+// filteredFileSystem wraps a webdav.FileSystem and filters directory listings using FileInfoFaster
+type filteredFileSystem struct {
+	fs        webdav.FileSystem
+	source    string
+	user      *users.User
+	filePerms users.SourceFilePermissions
+	httpReq   *http.Request
+	// skipRenameActivityFrom suppresses the move record for the hidden staging file a chunked
+	// upload is assembled under; the upload is recorded once against the real destination.
+	skipRenameActivityFrom string
+	// Cache FileInfoFaster results per path to avoid redundant calls within the same request
+	fileInfoCache map[string]*iteminfo.ExtendedFileInfo
+}
+
+// getFileInfo retrieves file information with caching and access control
+// requestPath should NOT include user scope - FileInfoFaster applies it internally
+// This function prefers cache, then tries FileInfoFaster which applies access control
+func (ffs *filteredFileSystem) getFileInfo(requestPath string, expand bool) (*iteminfo.ExtendedFileInfo, error) {
+	// Initialize cache if needed
+	if ffs.fileInfoCache == nil {
+		ffs.fileInfoCache = make(map[string]*iteminfo.ExtendedFileInfo)
+	}
+
+	// Create cache key (don't modify requestPath itself!)
+	cacheKey := requestPath
+	if expand {
+		cacheKey += ":expand"
+	}
+	if cached, found := ffs.fileInfoCache[cacheKey]; found {
+		return cached, nil
+	}
+
+	// If we're looking for non-expanded but have expanded cached, we can use it
+	// (expanded contains all the same info plus more)
+	if !expand {
+		expandedKey := requestPath + ":expand"
+		if cached, found := ffs.fileInfoCache[expandedKey]; found {
+			return cached, nil
+		}
+	}
+
+	// Call FileInfoFaster with clean requestPath (without scope or cache suffix)
+	// FileInfoFaster applies user scope internally AND enforces access control.
+	// WebDAV is a sync/read surface, so listings must include hidden files
+	// regardless of the user's "show hidden" UI preference.
+	fileInfo, err := files.FileInfoFaster(utils.FileOptions{
+		Path:              requestPath,
+		Source:            ffs.source,
+		Expand:            expand,
+		ShowHidden:        true,
+		HideFileExt:       ffs.user.HideFileExt,
+		SkipExtendedAttrs: true,
+		FollowSymlinks:    true,
+	}, ffs.user)
+	if err != nil {
+		return nil, err
+	}
+
+	// Cache result using the cache key
+	ffs.fileInfoCache[cacheKey] = fileInfo
+
+	// If we got an expanded directory listing, also cache individual file entries
+	// so Stat calls on those files can use the cache
+	if expand && fileInfo.Type == "directory" {
+		dirPath := requestPath
+		// Cache each file and folder from the directory listing
+		for _, file := range fileInfo.Files {
+			filePath := utils.JoinPathAsUnix(dirPath, file.Name)
+			// Create a minimal ExtendedFileInfo for the file (without expanding its contents)
+			fileEntry := &iteminfo.ExtendedFileInfo{
+				FileInfo: iteminfo.FileInfo{
+					ItemInfo: file.ItemInfo,
+				},
+			}
+			ffs.fileInfoCache[filePath] = fileEntry
+		}
+		for _, folder := range fileInfo.Folders {
+			folderPath := utils.JoinPathAsUnix(dirPath, folder.Name)
+			// Create a minimal ExtendedFileInfo for the folder (without expanding its contents)
+			folderEntry := &iteminfo.ExtendedFileInfo{
+				FileInfo: iteminfo.FileInfo{
+					ItemInfo: folder,
+				},
+			}
+			ffs.fileInfoCache[folderPath] = folderEntry
+		}
+	}
+
+	return fileInfo, nil
+}
+
+// checkAccess validates if the user can access a given path
+// This is used by all write operations (mkdir, delete, rename, etc.)
+// Returns nil if access is allowed, error otherwise
+func (ffs *filteredFileSystem) checkAccess(requestPath string) error {
+	// First, validate permissions using CheckPermissions
+	indexPath, _, err := files.CheckPermissions(utils.FileOptions{
+		FollowSymlinks: false,
+		Path:           requestPath,
+		Source:         ffs.source,
+		ShowHidden:     true,
+	}, ffs.user)
+	if err != nil {
+		logger.Debugf("checkAccess: CheckPermissions denied for %s: %v", requestPath, err)
+		return err
+	}
+
+	// Try to get file info to verify it's accessible
+	// Use non-expanded to be faster (we just need to know if it exists and is accessible)
+	_, err = ffs.getFileInfo(requestPath, false)
+	if err == nil {
+		// Successfully got info - access allowed
+		return nil
+	}
+
+	// Handle specific error cases
+	if errors.Is(err, commonerrors.ErrAccessDenied) {
+		logger.Debugf("checkAccess: access explicitly denied for %s", requestPath)
+		return os.ErrPermission
+	}
+
+	// CRITICAL: If item is not indexed AND not viewable, deny access
+	// This prevents WebDAV from creating/modifying files in non-indexed areas
+	if errors.Is(err, commonerrors.ErrNotViewable) {
+		logger.Debugf("checkAccess: path not viewable for %s", requestPath)
+		return os.ErrPermission
+	}
+
+	// If not indexed but potentially viewable, we need to check more carefully
+	if errors.Is(err, commonerrors.ErrNotIndexed) {
+		// Get the index to check viewability
+		idx := indexing.GetIndex(ffs.source)
+		if idx == nil {
+			return fmt.Errorf("source not found")
+		}
+
+		// Check if the item is viewable using GetFileInfo (without expand)
+		info, getErr := idx.GetFileInfo(indexing.FileInfoRequest{
+			IndexPath:         indexPath,
+			FollowSymlinks:    false,
+			ShowHidden:        true,
+			Expand:            false,
+			SkipExtendedAttrs: true,
+		})
+
+		// If GetFileInfo succeeds, the item is viewable despite not being indexed
+		if getErr == nil && info != nil {
+			logger.Debugf("checkAccess: path not indexed but viewable for %s", requestPath)
+			return nil // Allow access to viewable items
+		}
+
+		// Not viewable - deny access
+		logger.Debugf("checkAccess: path not indexed and not viewable for %s", requestPath)
+		return os.ErrPermission
+	}
+
+	// For other errors (like file not found), that's okay for new file/directory creation
+	// The caller will handle whether the operation is appropriate
+	logger.Debugf("checkAccess: path check returned: %v (may be acceptable for new items)", err)
+	return nil
+}
+
+// checkScopePath verifies that a WebDAV request path cannot traverse a symlink
+// resolving outside the user's scope. Write targets may not exist yet (the
+// deepest existing ancestor is resolved); forRemoval keeps the leaf unresolved
+// so a symlink entry is removed rather than followed. Returns os.ErrPermission
+// on scope escapes.
+func (ffs *filteredFileSystem) checkScopePath(requestPath string, forRemoval bool) error {
+	idx := indexing.GetIndex(ffs.source)
+	if idx == nil {
+		return fmt.Errorf("source not found")
+	}
+	userScope, err := ffs.user.GetScopeForSourceName(ffs.source)
+	if err != nil {
+		return err
+	}
+	fullIndexPath := utils.JoinScopedIndexPath(userScope, strings.TrimPrefix(requestPath, "/"))
+	if forRemoval {
+		_, err = idx.GetRealPathForRemoval(userScope, fullIndexPath)
+	} else {
+		_, err = idx.GetRealPathForMutation(userScope, fullIndexPath)
+	}
+	if errors.Is(err, commonerrors.ErrPathEscapesScope) {
+		return os.ErrPermission
+	}
+	return err
+}
+
+// checkResolvedAccess enforces per-path DENY rules on the symlink-resolved target.
+func (ffs *filteredFileSystem) checkResolvedAccess(requestPath string, forRemoval bool) error {
+	idx := indexing.GetIndex(ffs.source)
+	if idx == nil {
+		return fmt.Errorf("source not found")
+	}
+	userScope, err := ffs.user.GetScopeForSourceName(ffs.source)
+	if err != nil {
+		return err
+	}
+	fullIndexPath := utils.JoinScopedIndexPath(userScope, strings.TrimPrefix(requestPath, "/"))
+	var realPath string
+	if forRemoval {
+		realPath, err = idx.GetRealPathForRemoval(userScope, fullIndexPath)
+	} else {
+		realPath, err = idx.GetRealPathForMutation(userScope, fullIndexPath)
+	}
+	if err != nil {
+		if errors.Is(err, commonerrors.ErrPathEscapesScope) {
+			return os.ErrPermission
+		}
+		return err
+	}
+	if !state.AccessPermittedAtRealPath(idx, ffs.user.Username, realPath, access.IsDirAtRealPath(realPath)) {
+		return os.ErrPermission
+	}
+	return nil
+}
+
+func (ffs *filteredFileSystem) requireCreatePermissionForNewFile(requestPath string) error {
+	idx := indexing.GetIndex(ffs.source)
+	if idx == nil {
+		return fmt.Errorf("source not found")
+	}
+	userScope, err := ffs.user.GetScopeForSourceName(ffs.source)
+	if err != nil {
+		return err
+	}
+	fullIndexPath := utils.JoinScopedIndexPath(userScope, strings.TrimPrefix(requestPath, "/"))
+	realPath, err := idx.GetRealPathForMutation(userScope, fullIndexPath)
+	if err != nil {
+		return err
+	}
+	if _, statErr := os.Stat(realPath); os.IsNotExist(statErr) {
+		return fmt.Errorf("create permission required")
+	}
+	return nil
+}
+
+// filteredFile wraps a webdav.File and filters Readdir results based on FileInfoFaster
+type filteredFile struct {
+	webdav.File
+	fs           *filteredFileSystem
+	requestPath  string    // The request path (without user scope)
+	isDir        bool      // Whether this is a directory
+	desiredMtime time.Time // client-requested mtime (with X-OC-Mtime header)
+}
+
+// closes the file and if a client-requested mtime was captured for a new file, applies it after the write completes
+func (ff *filteredFile) Close() error {
+	err := ff.File.Close()
+	if err != nil {
+		return err
+	}
+	if !ff.desiredMtime.IsZero() {
+		dir, ok := ff.fs.fs.(webdav.Dir)
+		if ok {
+			realPath := filepath.Join(string(dir), filepath.FromSlash(ff.requestPath))
+			if chtimesErr := os.Chtimes(realPath, time.Now(), ff.desiredMtime); chtimesErr != nil {
+				logger.Errorf("failed to set mtime on %s: %v", realPath, chtimesErr)
+			}
+		}
+	}
+	return nil
+}
+
+func (ff *filteredFile) Readdir(count int) ([]os.FileInfo, error) {
+	// If not a directory, use the underlying file's Readdir
+	if !ff.isDir {
+		return ff.File.Readdir(count)
+	}
+
+	// Pass the requestPath (without scope) to getCachedFileInfo
+	// FileInfoFaster will apply the user's scope internally
+	fileInfo, err := ff.fs.getFileInfo(ff.requestPath, true)
+	if err != nil {
+		logger.Debugf("readdir: getFileInfo failed for requestPath=%s: %v", ff.requestPath, err)
+		// Handle errors gracefully - return empty directory for access/indexing issues
+		// This is especially important when user's scope points to a non-viewable directory
+		if errors.Is(err, commonerrors.ErrAccessDenied) ||
+			errors.Is(err, commonerrors.ErrNotIndexed) ||
+			errors.Is(err, commonerrors.ErrNotViewable) {
+			logger.Debugf("readdir: access issue for %s: %v - returning empty", ff.requestPath, err)
+			return []os.FileInfo{}, nil
+		}
+		// Other errors - propagate them
+		return nil, err
+	}
+
+	// Build os.FileInfo list directly from FileInfoFaster's filtered results
+	// No need to read from underlying filesystem - FileInfoFaster already filtered by permissions
+	entries := make([]os.FileInfo, 0, len(fileInfo.Files)+len(fileInfo.Folders))
+
+	// Add folders first (common convention)
+	for _, folder := range fileInfo.Folders {
+		entries = append(entries, &fileInfoWrapper{ItemInfo: folder})
+	}
+
+	// Add files
+	for _, file := range fileInfo.Files {
+		entries = append(entries, &fileInfoWrapper{ItemInfo: file.ItemInfo})
+	}
+
+	// Handle count parameter
+	if count > 0 && len(entries) > count {
+		return entries[:count], nil
+	}
+	return entries, nil
+}
+
+// quotaPutFile stages WebDAV PUT writes through a temp file when storage quotas apply.
+type quotaPutFile struct {
+	*filteredFile
+	tempPath      string
+	written       int64
+	writeErr      error
+	quotaCtx      quota.UploadContext
+	quotaReserved bool
+	totalSize     int64
+	hasTotalSize  bool
+	contentLength int64
+	sourceName    string
+	realPath      string
+}
+
+func (f *quotaPutFile) Write(p []byte) (int, error) {
+	n, err := f.File.Write(p)
+	f.written += int64(n)
+	if err != nil {
+		f.writeErr = err
+	}
+	return n, err
+}
+
+func (f *quotaPutFile) Close() error {
+	if f.tempPath == "" {
+		return f.filteredFile.Close()
+	}
+
+	if err := f.File.Close(); err != nil {
+		_ = os.Remove(f.tempPath)
+		if f.quotaReserved {
+			releaseUploadQuota(f.quotaCtx.SessionID)
+		}
+		return err
+	}
+
+	if f.writeErr != nil {
+		_ = os.Remove(f.tempPath)
+		if f.quotaReserved {
+			releaseUploadQuota(f.quotaCtx.SessionID)
+		}
+		return f.writeErr
+	}
+
+	stillReserved, finalizeErr := finalizeQuotaPut(f.quotaCtx, f.tempPath, f.realPath, f.sourceName, f.written, f.totalSize, f.hasTotalSize, f.contentLength)
+	if finalizeErr != nil {
+		if f.quotaReserved && stillReserved {
+			releaseUploadQuota(f.quotaCtx.SessionID)
+		}
+		if !stillReserved {
+			f.quotaReserved = false
+		}
+		return finalizeErr
+	}
+	f.quotaReserved = false
+
+	if !f.desiredMtime.IsZero() {
+		if chtimesErr := os.Chtimes(f.realPath, time.Now(), f.desiredMtime); chtimesErr != nil {
+			logger.Errorf("failed to set mtime on %s: %v", f.realPath, chtimesErr)
+		}
+	}
+	return nil
+}
+
+func (ffs *filteredFileSystem) sourceFilePerms() users.SourceFilePermissions {
+	return ffs.filePerms
+}
+
+func (ffs *filteredFileSystem) Mkdir(ctx context.Context, name string, perm os.FileMode) error {
+	if !ffs.sourceFilePerms().Create {
+		return fmt.Errorf("create permission required")
+	}
+
+	// Check access before creating directory
+	if err := ffs.checkAccess(name); err != nil {
+		logger.Debugf("Mkdir: access denied for %s: %v", name, err)
+		return err
+	}
+
+	if err := ffs.checkScopePath(name, false); err != nil {
+		logger.Debugf("Mkdir: scope check denied for %s: %v", name, err)
+		return err
+	}
+	if err := ffs.checkResolvedAccess(name, false); err != nil {
+		return err
+	}
+
+	if err := ffs.fs.Mkdir(ctx, name, perm); err != nil {
+		return err
+	}
+	activity.RecordWebDAVUser(ffs.httpReq, ffs.user, activitydb.Entry{
+		EventType: activitydb.EventUpload,
+		Source:    ffs.source,
+		Path:      name + "/",
+		Details: activitydb.Details{
+			Source: ffs.source,
+			Path:   name + "/",
+		},
+	})
+	return nil
+}
+
+func (ffs *filteredFileSystem) OpenFile(ctx context.Context, requestPath string, flag int, perm os.FileMode) (webdav.File, error) {
+	// Check if this is a write operation
+	isWrite := (flag&os.O_WRONLY) != 0 || (flag&os.O_RDWR) != 0 || (flag&os.O_CREATE) != 0
+	isReplaceWrite := isWrite && ((flag&os.O_TRUNC) != 0 || (flag&os.O_CREATE) != 0)
+
+	if isWrite {
+		// Check user permissions first
+		if !ffs.sourceFilePerms().Create && !ffs.sourceFilePerms().Modify {
+			return nil, fmt.Errorf("write permission required")
+		}
+
+		// For write operations, check access
+		if err := ffs.checkAccess(requestPath); err != nil {
+			logger.Debugf("OpenFile: write access denied for %s: %v", requestPath, err)
+			return nil, err
+		}
+
+		// A symlinked component must not carry the write outside the scope
+		if err := ffs.checkScopePath(requestPath, false); err != nil {
+			logger.Debugf("OpenFile: scope check denied for %s: %v", requestPath, err)
+			return nil, err
+		}
+		if err := ffs.checkResolvedAccess(requestPath, false); err != nil {
+			return nil, err
+		}
+
+		if (flag&os.O_CREATE) != 0 && !ffs.sourceFilePerms().Create {
+			if err := ffs.requireCreatePermissionForNewFile(requestPath); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		// A symlinked component must not carry the read outside the scope
+		if err := ffs.checkScopePath(requestPath, false); errors.Is(err, os.ErrPermission) {
+			logger.Debugf("OpenFile: read denied by scope for %s", requestPath)
+			return nil, os.ErrPermission
+		}
+		if err := ffs.checkResolvedAccess(requestPath, false); err != nil {
+			return nil, err
+		}
+	}
+
+	var desiredMtime time.Time
+	if isReplaceWrite && ffs.httpReq != nil && flag&os.O_CREATE != 0 {
+		if raw := ffs.httpReq.Header.Get("X-OC-Mtime"); raw != "" {
+			if seconds, parseErr := strconv.ParseFloat(raw, 64); parseErr == nil {
+				desiredMtime = time.Unix(int64(seconds), 0)
+			} else {
+				logger.Debugf("OpenFile: invalid X-OC-Mtime header %q for %s: %v", raw, requestPath, parseErr)
+			}
+		}
+	}
+
+	if isReplaceWrite && ffs.httpReq != nil {
+		userScope, scopeErr := ffs.user.GetScopeForSourceName(ffs.source)
+		if scopeErr == nil {
+			rel := strings.TrimPrefix(requestPath, "/")
+			fullIndexPath := utils.JoinScopedIndexPath(userScope, rel)
+			idx := indexing.GetIndex(ffs.source)
+			if idx != nil {
+				sourcePath := idx.Path
+				if sourceInfo, ok := settings.Config.Server.NameToSource[ffs.source]; ok {
+					sourcePath = sourceInfo.Path
+				}
+				principal := quota.PrincipalForUpload(ffs.user, 0, "")
+				if state.HasApplicableQuotas(principal, sourcePath, fullIndexPath, "", 0) {
+					realPath, pathErr := idx.GetRealPathForMutation(userScope, fullIndexPath)
+					if pathErr != nil {
+						_, clientErr := sanitizePutPathError(pathErr)
+						return nil, clientErr
+					}
+					if stat, statErr := os.Stat(realPath); statErr == nil && stat.IsDir() {
+						return nil, fmt.Errorf("path is a directory")
+					}
+					totalSize, hasTotalSize, sizeErr := parsePutTotalSize(ffs.httpReq)
+					if sizeErr != nil {
+						return nil, sizeErr
+					}
+					sessionID := newQuotaSessionID()
+					quotaCtx := buildUploadQuotaContext(principal, ffs.source, sourcePath, fullIndexPath, realPath, "", 0, sessionID, totalSize, hasTotalSize)
+					if quotaErr := checkUploadQuota(quotaCtx); quotaErr != nil {
+						return nil, quotaErr
+					}
+
+					if err := os.MkdirAll(filepath.Dir(realPath), fileutils.EffectiveDirPerm()); err != nil {
+						return nil, err
+					}
+					tempPath := uploadTempPath(realPath, sessionID)
+					tempFile, err := os.OpenFile(tempPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, fileutils.PermFile)
+					if err != nil {
+						releaseUploadQuota(sessionID)
+						return nil, err
+					}
+
+					return &quotaPutFile{
+						filteredFile: &filteredFile{
+							File:         tempFile,
+							fs:           ffs,
+							requestPath:  requestPath,
+							isDir:        false,
+							desiredMtime: desiredMtime,
+						},
+						tempPath:      tempPath,
+						quotaCtx:      quotaCtx,
+						quotaReserved: true,
+						totalSize:     totalSize,
+						hasTotalSize:  hasTotalSize,
+						contentLength: ffs.httpReq.ContentLength,
+						sourceName:    ffs.source,
+						realPath:      realPath,
+					}, nil
+				}
+			}
+		}
+	}
+
+	file, err := ffs.fs.OpenFile(ctx, requestPath, flag, perm)
+	if err != nil {
+		return nil, err
+	}
+
+	stat, err := file.Stat()
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+
+	// Wrap the file to filter directory listings
+	// name is the request path (without user scope)
+	return &filteredFile{
+		File:         file,
+		fs:           ffs,
+		requestPath:  requestPath,
+		isDir:        stat.IsDir(),
+		desiredMtime: desiredMtime,
+	}, nil
+}
+
+func (ffs *filteredFileSystem) RemoveAll(ctx context.Context, requestPath string) error {
+	if !ffs.sourceFilePerms().Delete {
+		return fmt.Errorf("delete permission required")
+	}
+
+	// Check access before deleting
+	if err := ffs.checkAccess(requestPath); err != nil {
+		logger.Debugf("RemoveAll: access denied for %s: %v", requestPath, err)
+		return err
+	}
+	if err := ffs.checkScopePath(requestPath, true); err != nil {
+		logger.Debugf("RemoveAll: scope check denied for %s: %v", requestPath, err)
+		return err
+	}
+	// The API delete path frees the deleted bytes from the quota counters. Do the same
+	// here: a WebDAV DELETE, and the MOVE over an existing destination that the WebDAV
+	// library implements as RemoveAll + Rename, otherwise leave the old bytes charged
+	// until the next quota recount.
+	//
+	// The counters and the index speak source-relative paths, while requestPath is
+	// relative to the user's scope, so join the scope the way OpenFile does.
+	indexPath := requestPath
+	if userScope, scopeErr := ffs.user.GetScopeForSourceName(ffs.source); scopeErr == nil {
+		indexPath = utils.JoinScopedIndexPath(userScope, strings.TrimPrefix(requestPath, "/"))
+	}
+
+	var deleteBytes int64
+	var isDir bool
+	if info, err := ffs.fs.Stat(ctx, requestPath); err != nil {
+		logger.Debugf("RemoveAll: cannot stat %s before deleting, quota not adjusted: %v", requestPath, err)
+	} else if info.IsDir() {
+		isDir = true
+		deleteBytes, _ = state.IndexedPathBytes(ffs.source, indexPath, true)
+	} else {
+		deleteBytes = info.Size()
+	}
+
+	// Collect the adjustments before deleting: a directory delete also has to release
+	// folder quotas nested under it, and their sizes come from the index.
+	var adjustments state.DeleteAdjustments
+	if sourceInfo, ok := settings.Config.Server.NameToSource[ffs.source]; ok {
+		adjustments = state.PrepareAccountedDelete(ffs.user, ffs.source, sourceInfo.Path, indexPath, "", isDir, deleteBytes)
+	}
+
+	if err := ffs.fs.RemoveAll(ctx, requestPath); err != nil {
+		return err
+	}
+	if err := state.ApplyAccountedDelete(adjustments); err != nil {
+		logger.Warningf("quota adjust after webdav delete failed: %v", err)
+	}
+	activity.RecordWebDAVUser(ffs.httpReq, ffs.user, activitydb.Entry{
+		EventType: activitydb.EventDelete,
+		Source:    ffs.source,
+		Path:      requestPath,
+		Details: activitydb.Details{
+			Source: ffs.source,
+			Path:   requestPath,
+		},
+	})
+	return nil
+}
+
+func (ffs *filteredFileSystem) Rename(ctx context.Context, oldPath, newPath string) error {
+	if !ffs.sourceFilePerms().Modify {
+		return fmt.Errorf("modify permission required")
+	}
+
+	// Check access for both old and new paths
+	if err := ffs.checkAccess(oldPath); err != nil {
+		logger.Debugf("Rename: access denied for source %s: %v", oldPath, err)
+		return err
+	}
+
+	if err := ffs.checkAccess(newPath); err != nil {
+		logger.Debugf("Rename: access denied for destination %s: %v", newPath, err)
+		return err
+	}
+
+	// Neither the moved entry nor the destination may resolve through a
+	// symlink outside the scope.
+	if err := ffs.checkScopePath(oldPath, true); err != nil {
+		logger.Debugf("Rename: scope check denied for source %s: %v", oldPath, err)
+		return err
+	}
+	if err := ffs.checkScopePath(newPath, false); err != nil {
+		logger.Debugf("Rename: scope check denied for destination %s: %v", newPath, err)
+		return err
+	}
+
+	if err := ffs.fs.Rename(ctx, oldPath, newPath); err != nil {
+		return err
+	}
+	if ffs.skipRenameActivityFrom != "" && oldPath == ffs.skipRenameActivityFrom {
+		return nil
+	}
+	activity.RecordWebDAVUser(ffs.httpReq, ffs.user, activitydb.Entry{
+		EventType:  activitydb.EventMove,
+		Source:     ffs.source,
+		Path:       oldPath,
+		TargetPath: newPath,
+		Details: activitydb.Details{
+			Source:     ffs.source,
+			Path:       oldPath,
+			TargetPath: newPath,
+		},
+	})
+	return nil
+}
+
+func (ffs *filteredFileSystem) Stat(ctx context.Context, requestPath string) (os.FileInfo, error) {
+	// A symlinked component must not carry the stat outside the scope
+	if err := ffs.checkScopePath(requestPath, false); errors.Is(err, os.ErrPermission) {
+		return nil, os.ErrPermission
+	}
+
+	// Try to get file info (uses cache if available, FileInfoFaster otherwise)
+	_, err := ffs.getFileInfo(requestPath, false)
+	if err == nil {
+		// Successfully got info - use underlying filesystem
+		return ffs.fs.Stat(ctx, requestPath)
+	}
+
+	// Handle specific error cases
+	if errors.Is(err, commonerrors.ErrAccessDenied) || errors.Is(err, commonerrors.ErrNotViewable) {
+		return nil, os.ErrPermission
+	}
+
+	// For not indexed, check if it's viewable
+	if errors.Is(err, commonerrors.ErrNotIndexed) {
+		// Use checkAccess to determine if viewable
+		if accessErr := ffs.checkAccess(requestPath); accessErr != nil {
+			return nil, os.ErrPermission
+		}
+		// Viewable - allow underlying filesystem
+		return ffs.fs.Stat(ctx, requestPath)
+	}
+
+	// For other errors (like file not found), let underlying filesystem handle it
+	return ffs.fs.Stat(ctx, requestPath)
+}
+
+// webDAVHandler serves WebDAV requests.
+func webDAVHandler(w http.ResponseWriter, r *http.Request, d *Context) (int, error) {
+	source := r.PathValue("source")
+	filePerms, err := effectiveFilePerms(d, source)
+	if err != nil {
+		return http.StatusForbidden, err
+	}
+	if status, permErr := webDAVMethodPermission(r.Method, filePerms); permErr != nil {
+		return status, permErr
+	}
+	if isWebDAVWriteMethod(r.Method) {
+		if status, roErr := denyIfSourceReadOnly(source); roErr != nil {
+			return status, roErr
+		}
+	}
+	requestPath := utils.AddTrailingSlashIfNotExists(r.PathValue("path"))
+	if !strings.HasPrefix(requestPath, "/") {
+		requestPath = "/" + requestPath
+	}
+	_, userScope, err := files.CheckPermissions(utils.FileOptions{
+		FollowSymlinks: false,
+		Path:           requestPath,
+		Source:         source,
+		ShowHidden:     true,
+		HideFileExt:    d.User.HideFileExt,
+	}, d.User)
+	if err != nil {
+		return http.StatusForbidden, err
+	}
+
+	idx := indexing.GetIndex(source)
+	if idx == nil {
+		return http.StatusNotFound, fmt.Errorf("source %s not found", source)
+	}
+
+	// Get the user's scope to determine the WebDAV root directory
+	// Resolve the scope path to get the real filesystem root for WebDAV
+	// This is the root directory that WebDAV will use to resolve relative paths.
+	// userScope is an index path (e.g. "/", "/public"); strip the leading "/" so
+	// filepath.Join inside GetRealPath does not treat it as a host-absolute path
+	// and discard idx.Path (e.g. Join(sourceRoot, "/") would become "/").
+	scopeRel := strings.TrimPrefix(userScope, "/")
+	scopePath, _, err := idx.GetRealPath(scopeRel)
+	if err != nil {
+		return http.StatusNotFound, err
+	}
+
+	// Construct the WebDAV prefix from BaseURL
+	webDavPrefix := settings.Config.Http.BaseURL + "dav"
+	prefix := webDavPrefix + "/" + source
+	// Wrap the filesystem to filter directory listings using FileInfoFaster
+	// We pass requestPath (without scope) to FileInfoFaster, which applies scope internally
+	filteredFS := &filteredFileSystem{
+		fs:        webdav.Dir(scopePath),
+		source:    source,
+		user:      d.User,
+		filePerms: filePerms,
+		httpReq:   r,
+	}
+
+	if r.Method == http.MethodOptions {
+		return writeWebDAVOptions(w, r, filteredFS, prefix, filePerms)
+	}
+
+	wd := &webdav.Handler{
+		Prefix:     prefix,
+		FileSystem: filteredFS,
+		LockSystem: idx.WebdavLock,
+		Logger: func(req *http.Request, err error) {
+			if err != nil {
+				errStr := err.Error()
+				// Filter out expected/benign errors that don't indicate actual failures
+				if strings.Contains(errStr, "no such file or directory") ||
+					strings.Contains(errStr, "skip this directory") {
+					return
+				}
+				logger.Errorf("webdav handler failed on path %s: %s", req.URL.Path, err)
+			}
+		},
+	}
+
+	// ownCloud-style chunked upload: the client PUTs `<name>-chunk-<n>` files as ordinary uploads
+	// and finishes by moving the last chunk to `<name>`; the chunks are concatenated here, and the
+	// final placement is left to the handler below so locks and `Overwrite` keep working.
+	if r.Method == "MOVE" {
+		if handled, status, err := owncloudChunkedMove(w, r, wd, filteredFS, requestPath, scopePath, prefix); handled {
+			if status != 0 {
+				return status, err
+			}
+			return 0, nil
+		}
+	}
+	if r.Method == "COPY" {
+		srcRealPath := filepath.Join(scopePath, requestPath)
+		sw := &statusResponseWriter{ResponseWriter: w, status: http.StatusOK}
+		wd.ServeHTTP(sw, r)
+		if destRealPath, ok := resolveDestination(r, prefix, scopePath); sw.status < 300 && ok {
+			if err := fileutils.PreserveModTimes(srcRealPath, destRealPath); err != nil {
+				logger.Debugf("could not preserve modification time on webdav copy: %v", err)
+			}
+		}
+		return 200, nil
+	}
+	wd.ServeHTTP(w, r)
+	return 200, nil // errors and responses (XML-formatted) are handled by webdav handler
+}
+
+// writeWebDAVOptions answers OPTIONS directly so the Allow/DAV headers reflect
+// the methods this server actually supports and the user's permissions, instead
+// of the webdav library's hardcoded advertisement (which includes LOCK etc.).
+func writeWebDAVOptions(w http.ResponseWriter, r *http.Request, ffs *filteredFileSystem, prefix string, perms users.SourceFilePermissions) (int, error) {
+	rest, ok := strings.CutPrefix(r.URL.Path, prefix)
+	if !ok || (rest != "" && rest[0] != '/') {
+		return http.StatusNotFound, fmt.Errorf("request path %q outside webdav prefix %q", r.URL.Path, prefix)
+	}
+	requestPath := path.Clean("/" + rest)
+
+	var candidates []string
+	fi, err := ffs.Stat(r.Context(), requestPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrPermission) {
+			return http.StatusForbidden, err
+		}
+		return http.StatusInternalServerError, err
+	}
+	if err != nil {
+		candidates = []string{http.MethodPut, "MKCOL"}
+	} else if fi.IsDir() {
+		candidates = []string{"PROPFIND", http.MethodDelete, "COPY", "MOVE"}
+	} else {
+		candidates = []string{http.MethodGet, http.MethodHead, "PROPFIND", http.MethodPut, http.MethodDelete, "COPY", "MOVE"}
+	}
+
+	_, roErr := denyIfSourceReadOnly(ffs.source)
+	allowed := []string{http.MethodOptions}
+	for _, m := range candidates {
+		if roErr != nil && isWebDAVWriteMethod(m) {
+			continue
+		}
+		if _, err := webDAVMethodPermission(m, perms); err == nil {
+			allowed = append(allowed, m)
+		}
+	}
+
+	w.Header().Set("Allow", strings.Join(allowed, ", "))
+	w.Header().Set("DAV", "1")
+	w.Header().Set("MS-Author-Via", "DAV")
+	w.WriteHeader(http.StatusOK)
+	return http.StatusOK, nil
+}
+
+func isWebDAVWriteMethod(method string) bool {
+	switch method {
+	case "MKCOL", http.MethodPut, http.MethodDelete, "COPY", "MOVE":
+		return true
+	default:
+		return false
+	}
+}
+
+func webDAVMethodPermission(method string, perms users.SourceFilePermissions) (int, error) {
+	switch method {
+	case "PROPFIND", http.MethodOptions:
+		if !perms.View {
+			return http.StatusForbidden, fmt.Errorf("view permission required")
+		}
+	case http.MethodGet, http.MethodHead:
+		if !perms.Download {
+			return http.StatusForbidden, fmt.Errorf("download permission required")
+		}
+	case "MKCOL":
+		if !perms.Create {
+			return http.StatusForbidden, fmt.Errorf("create permission required")
+		}
+	case http.MethodPut:
+		if !perms.Modify {
+			return http.StatusForbidden, fmt.Errorf("modify permission required")
+		}
+	case http.MethodDelete:
+		if !perms.Delete {
+			return http.StatusForbidden, fmt.Errorf("delete permission required")
+		}
+	case "COPY":
+		if !perms.Download || !perms.Create {
+			return http.StatusForbidden, fmt.Errorf("copy permission required")
+		}
+	case "MOVE":
+		if !perms.Modify {
+			return http.StatusForbidden, fmt.Errorf("modify permission required")
+		}
+	default:
+		return http.StatusForbidden, fmt.Errorf("webdav method %s not permitted", method)
+	}
+	return 0, nil
+}
+
+// statusResponseWriter records the status code written by the wrapped handler
+type statusResponseWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (sw *statusResponseWriter) WriteHeader(status int) {
+	sw.status = status
+	sw.ResponseWriter.WriteHeader(status)
+}
+
+// resolveDestination resolves the real fs path when doing a copy request
+func resolveDestination(r *http.Request, prefix, scopePath string) (string, bool) {
+	raw := r.Header.Get("Destination")
+	if raw == "" {
+		return "", false
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", false
+	}
+	rest, ok := strings.CutPrefix(u.Path, prefix)
+	if !ok || (rest != "" && rest[0] != '/') {
+		return "", false
+	}
+	rel := path.Clean("/" + rest)
+	if rel == "/" {
+		return "", false
+	}
+	return filepath.Join(scopePath, rel), true
+}

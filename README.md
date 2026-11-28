@@ -71,24 +71,26 @@ Link di dalam artikel otomatis dibuka lewat mode baca juga.
 
 ## File server (FileBrowser Quantum)
 
-Taruh `filebrowser.exe` dari [FileBrowser Quantum](https://github.com/gtsteffaniak/filebrowser/releases)
-di samping `youtube-local.exe` (build_exe.bat dan GitHub Actions melakukannya otomatis).
-Saat program dijalankan, FileBrowser ikut berjalan dan bisa dibuka di `http://<server>:8080/files/`
-lewat port yang sama, jadi cukup satu port untuk Tailscale/ZeroTier.
+FileBrowser Quantum di-build dari source (`filebrowser-src/`) dan dibundel di dalam
+`youtube-local.exe`, jadi hanya ada satu file. Saat program dijalankan, FileBrowser ikut
+berjalan dan bisa dibuka di `http://<server>:8080/files/` lewat port yang sama.
 
-- Folder yang dibagikan: `files` di samping settings (atur di Settings → *File server folder*
+- Folder yang dibagikan: `files` di samping settings (atur di Settings -> *File server folder*
   sebelum pertama kali dijalankan, atau ubah `filebrowser-data/config.yaml` setelahnya).
 - Login pertama: `admin` dengan password acak yang ditampilkan di konsol dan disimpan di
   `filebrowser-data/admin-password.txt`. Setelah mengganti password di FileBrowser,
   hapus baris `adminPassword` di `config.yaml` supaya tidak di-reset saat start.
-- FileBrowser hanya mendengarkan di 127.0.0.1; akses dari luar selalu lewat `/files/`.
+- Untuk memakai FileBrowser versi lain tanpa build ulang, taruh `filebrowser.exe` di samping
+  `youtube-local.exe`; file itu dipakai menggantikan versi bawaan.
 
 ## Windows .exe
 
 - **Otomatis (GitHub):** push ke GitHub, buka tab *Actions* → *Build Windows exe* →
-  *Run workflow*. File `youtube-local.exe` muncul di bagian *Artifacts*.
+  *Run workflow*. Satu file `youtube-local.exe` (FileBrowser sudah di dalamnya) muncul di
+  bagian *Artifacts*. Kalau folder `filebrowser-src/` dihapus, workflow mengambil source
+  FileBrowser terbaru dari GitHub.
   Push tag `v1.0` dsb. untuk melampirkannya ke Release.
-- **Di PC sendiri:** pasang Python 3 dari python.org, lalu klik dua kali `build_exe.bat`.
+- **Di PC sendiri:** pasang Python 3, Go dan Node.js, lalu klik dua kali `build_exe.bat`.
   Hasilnya di `dist\youtube-local.exe`.
 - Taruh file kosong `settings.txt` di samping `.exe` untuk mode portable
   (pengaturan dan data disimpan di folder yang sama).

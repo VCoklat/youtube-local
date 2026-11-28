@@ -45,12 +45,21 @@ def app_directories():
 
 
 def find_binary():
+    # 1. a filebrowser.exe placed next to the program wins, so a newer
+    #    FileBrowser can be dropped in without rebuilding
     for d in app_directories():
         for sub in ('', 'filebrowser', 'bin'):
             for name in BINARY_NAMES:
                 path = os.path.join(d, sub, name)
                 if os.path.isfile(path):
                     return path
+    # 2. otherwise the copy bundled inside the single youtube-local.exe
+    bundle_dir = getattr(sys, '_MEIPASS', None)
+    if bundle_dir:
+        for name in BINARY_NAMES:
+            path = os.path.join(bundle_dir, 'filebrowser-bin', name)
+            if os.path.isfile(path):
+                return path
     return None
 
 
@@ -133,8 +142,8 @@ def start():
         return status_message
     binary = find_binary()
     if binary is None:
-        status_message = ('filebrowser.exe tidak ditemukan. Taruh file itu di '
-                          'samping program ini untuk mengaktifkan /files/.')
+        status_message = ('FileBrowser tidak ikut di-build dan filebrowser.exe '
+                          'tidak ditemukan di samping program ini.')
         return status_message
     config_path, new_password = ensure_config()
     log_path = os.path.join(work_dir(), 'filebrowser.log')

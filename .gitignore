@@ -17,3 +17,5 @@ latest-dist.zip
 build/
 dist/
 *.spec
+fb-bin/
+filebrowser-src/frontend/node_modules/

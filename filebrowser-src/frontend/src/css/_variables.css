@@ -1,0 +1,45 @@
+:root {
+  --blue: #2196f3;
+  --dark-blue: #1e88e5;
+  --red: #f44336;
+  --dark-red: #be2626;
+  --icon-red: #d23b4a;
+  --icon-orange: #ff8c00;
+  --icon-deep-orange: rgb(255 111 0);
+  --icon-yellow: #fdd34b;
+  --icon-green: #4caf50;
+  --icon-blue: #1d99f3;
+  --icon-violet: #9b59b6;
+  --icon-brown: brown;
+  --icon-coral: lightcoral;
+  --icon-plum: plum;
+  --icon-tan: tan;
+  --primaryColor: var(--blue);
+  --light-gray: lightgray;
+  --icon-size: 3em;
+  /* device insets (notch, rounded corners, home indicator) */
+  --safe-area-top: env(safe-area-inset-top, 0px);
+  --safe-area-left: env(safe-area-inset-left, 0px);
+  --safe-area-right: env(safe-area-inset-right, 0px);
+  --safe-area-bottom: env(safe-area-inset-bottom, 0px);
+  /* app top bar height, including the top safe-area inset */
+  --header-height: calc(4em + var(--safe-area-top));
+  --borderRadius: 0.85rem;
+  --borderWidth: 2px;
+  --panel-bg: color-mix(in srgb, var(--alt-background) 85%, transparent);
+  --panel-blur: blur(8px) invert(0.1);
+  --surfaceElevationShadow:
+    0 1px 2px hsl(0deg 0% 0% / 7%), 0 2px 4px hsl(0deg 0% 0% / 6%),
+    0 4px 8px hsl(0deg 0% 0% / 5%);
+  --overlay: rgb(0 0 0 / 50%);
+  --hoverOverlay: rgb(0 0 0 / 10%);
+}
+
+.dark-mode {
+  --hoverOverlay: rgb(255 255 255 / 12%);
+  color: var(--textPrimary);
+}
+
+.border-radius {
+  border-radius: var(--borderRadius);
+}
