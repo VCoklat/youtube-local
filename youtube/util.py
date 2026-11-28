@@ -63,30 +63,92 @@ URL_ORIGIN = "/https://www.youtube.com"
 connection_pool = urllib3.PoolManager(cert_reqs = 'CERT_REQUIRED')
 
 
-def compress_image(data, content_type, quality):
+def compress_image(data, content_type, quality, webp=False, max_width=0):
     '''Compress image data using Pillow.
 
-    Returns (compressed_bytes, new_content_type).  If Pillow is not installed
-    or compression fails, returns the original (data, content_type) unchanged.
+    webp: encode as WebP (only pass True when the client accepts image/webp).
+    max_width: downscale images wider than this (0 = keep original size).
+
+    Returns (compressed_bytes, new_content_type).  If Pillow is not installed,
+    compression fails, or the result would be larger than the original,
+    returns the original (data, content_type) unchanged.
     '''
     if not have_pillow:
         return data, content_type
     try:
         img = PILImage.open(io.BytesIO(data))
-        if img.mode in ('RGBA', 'P', 'LA'):
+        img.draft('RGB', (max_width, max_width) if max_width else img.size)
+        if max_width and img.width > max_width:
+            new_height = max(1, round(img.height * max_width / img.width))
+            img = img.resize((max_width, new_height), PILImage.LANCZOS)
+        has_alpha = img.mode in ('RGBA', 'P', 'LA')
+        out = io.BytesIO()
+        if webp:
+            if has_alpha:
+                img = img.convert('RGBA')
+            elif img.mode != 'RGB':
+                img = img.convert('RGB')
+            img.save(out, format='WEBP', quality=quality, method=4)
+            new_type = 'image/webp'
+        elif has_alpha:
             # Preserve transparency by keeping PNG format
-            out = io.BytesIO()
             img.save(out, format='PNG', optimize=True)
-            return out.getvalue(), 'image/png'
+            new_type = 'image/png'
         else:
             if img.mode != 'RGB':
                 img = img.convert('RGB')
-            out = io.BytesIO()
             img.save(out, format='JPEG', quality=quality, optimize=True)
-            return out.getvalue(), 'image/jpeg'
+            new_type = 'image/jpeg'
+        result = out.getvalue()
+        if len(result) >= len(data) and new_type == content_type:
+            return data, content_type
+        return result, new_type
     except Exception as e:
         print('Warning: image compression failed:', e)
         return data, content_type
+
+
+def compress_image_async(data, content_type, quality, webp=False,
+                         max_width=0):
+    '''Run compress_image in gevent's native threadpool so that CPU-heavy
+    Pillow work does not block the event loop (and other clients).
+    Pillow releases the GIL while encoding/decoding.'''
+    return gevent.get_hub().threadpool.apply(
+        compress_image, (data, content_type, quality, webp, max_width))
+
+
+class ImageCache:
+    '''Thread-safe LRU cache bounded by total bytes.
+    Values are (bytes, content_type).'''
+    def __init__(self, max_bytes):
+        self.max_bytes = max_bytes
+        self.total = 0
+        self.data = collections.OrderedDict()
+        self.lock = gevent.lock.BoundedSemaphore()
+
+    def get(self, key):
+        with self.lock:
+            value = self.data.get(key)
+            if value is not None:
+                self.data.move_to_end(key)
+            return value
+
+    def put(self, key, value):
+        size = len(value[0])
+        if self.max_bytes <= 0 or size > self.max_bytes // 4:
+            return
+        with self.lock:
+            old = self.data.pop(key, None)
+            if old is not None:
+                self.total -= len(old[0])
+            self.data[key] = value
+            self.total += size
+            while self.total > self.max_bytes and self.data:
+                _, evicted = self.data.popitem(last=False)
+                self.total -= len(evicted[0])
+
+
+image_cache = ImageCache(max(0, settings.image_cache_mb) * 1024 * 1024)
 
 class TorManager:
     MAX_TRIES = 3

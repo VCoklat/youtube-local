@@ -1,10 +1,20 @@
 body{
-    --interface-color: #dadada;
-    --text-color: #222222;
-    --background-color: #bcbcbc;
-    --video-background-color: #dadada;
-    --link-color-rgb: 0, 0, 238;
-    --visited-link-color-rgb: 85, 26, 139;
+    --interface-color: #e9eaec;
+    --surface-2-color: #dcdee1;
+    --text-color: #1f2226;
+    --muted-text-color: #555b63;
+    --background-color: #c9ccd1;
+    --video-background-color: #e9eaec;
+    --border-color: #b9bdc3;
+    --header-color: #2c3036;
+    --header-text-color: #f1f2f4;
+    --accent-color: #d13a32;
+    --accent-text-color: #ffffff;
+    --input-bg-color: #f6f7f8;
+    --danger-bg: #f6dada; --danger-text: #7a1a1a; --danger-border: #e0a9a9;
+    --shadow: 0 1px 2px rgba(0,0,0,.08);
+    --link-color-rgb: 10, 80, 190;
+    --visited-link-color-rgb: 100, 50, 150;
 }
 
 .comment .permalink{

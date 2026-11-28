@@ -5,9 +5,10 @@ import gevent.socket
 
 from youtube import yt_app
 from youtube import util
+from youtube import fileserver
 
 # these are just so the files get run - they import yt_app and add routes to it
-from youtube import (watch, search, playlist, channel, local_playlist, comments,
+from youtube import (reader, watch, search, playlist, channel, local_playlist, comments,
                      subscriptions, reddit)
 
 import settings
@@ -52,6 +53,9 @@ def parse_range(range_header, content_length):
         end_byte = int(end)
     return start_byte, end_byte
 
+# Thumbnails/avatars rarely change; let clients keep them for a week.
+IMAGE_CACHE_CONTROL = 'public, max-age=604800'
+
 def proxy_site(env, start_response, video=False):
     send_headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 6.1; Win64; x64)',
@@ -77,6 +81,26 @@ def proxy_site(env, start_response, video=False):
         and settings.compress_images
         and 'HTTP_RANGE' not in env
     )
+
+    # Format negotiation: only send WebP to browsers that say they accept it,
+    # so old devices automatically get JPEG/PNG.
+    use_webp = bool(do_compress_image and settings.image_webp
+                    and 'image/webp' in env.get('HTTP_ACCEPT', ''))
+    cache_key = None
+    if do_compress_image:
+        cache_key = (url, use_webp, settings.image_quality,
+                     settings.image_max_width)
+        cached = util.image_cache.get(cache_key)
+        if cached is not None:
+            data, ctype = cached
+            start_response('200 OK', [
+                ('Content-Type', ctype),
+                ('Content-Length', str(len(data))),
+                ('Cache-Control', IMAGE_CACHE_CONTROL),
+                ('Vary', 'Accept'),
+            ])
+            yield data
+            return
 
     try_num = 1
     first_attempt = True
@@ -130,16 +154,22 @@ def proxy_site(env, start_response, video=False):
             raw_data = b''.join(chunks)
             cleanup_func(response)
 
-            compressed_data, new_content_type = util.compress_image(
-                raw_data, content_type, settings.image_quality
+            compressed_data, new_content_type = util.compress_image_async(
+                raw_data, content_type, settings.image_quality,
+                webp=use_webp, max_width=settings.image_max_width,
             )
+            util.image_cache.put(cache_key,
+                                 (compressed_data, new_content_type))
             new_headers = [
                 (k, v) for k, v in response_headers
                 if k.lower() not in ('content-length', 'content-type',
-                                     'content-encoding')
+                                     'content-encoding', 'cache-control',
+                                     'expires', 'vary', 'age')
             ]
             new_headers.append(('Content-Length', str(len(compressed_data))))
             new_headers.append(('Content-Type', new_content_type))
+            new_headers.append(('Cache-Control', IMAGE_CACHE_CONTROL))
+            new_headers.append(('Vary', 'Accept'))
             start_response(
                 str(response.status) + ' ' + response.reason, new_headers
             )
@@ -259,6 +289,12 @@ def site_dispatch(env, start_response):
         method = env['REQUEST_METHOD']
         path = env['PATH_INFO']
 
+        # File server (FileBrowser Quantum) has its own login, so it is
+        # exempt from the foreign POST restriction below.
+        if path == '/files' or path.startswith('/files/'):
+            yield from fileserver.proxy(env, start_response)
+            return
+
         if (method=="POST"
                 and client_address not in ('127.0.0.1', '::1')
                 and not settings.allow_foreign_post_requests):
@@ -272,6 +308,7 @@ def site_dispatch(env, start_response):
 
         # Handle local Flask routes directly.
         if (path.startswith('/reddit')
+                or path == '/read' or path.startswith('/read/')
                 or path.startswith('/facebook')
                 or path.startswith('/gold')
                 or path.startswith('/api/')):
@@ -332,7 +369,11 @@ if __name__ == '__main__':
         server = WSGIServer(('127.0.0.1', settings.port_number), site_dispatch,
                             log=FilteredRequestLog())
     print('Started httpserver on port' , settings.port_number)
-    server.serve_forever()
+    print(fileserver.start())
+    try:
+        server.serve_forever()
+    finally:
+        fileserver.stop()
 
 # for uwsgi, gunicorn, etc.
 application = site_dispatch

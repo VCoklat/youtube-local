@@ -1,24 +1,53 @@
 {% set page_title = title %}
 {% extends "base.html" %}
-{% block style %}
-    ul {
-        background-color: var(--interface-color);
-        padding: 20px;
-        width: 400px;
-        max-width: 100%;
-        margin: auto;
-        margin-top: 20px;
-    }
-        li {
-            margin-bottom: 10px;
-        }
-{% endblock style %}
 {% block main %}
-    <ul>
-        <li><a href="/youtube.com/playlists">Local playlists</a></li>
-        <li><a href="/youtube.com/subscriptions">Subscriptions</a></li>
-        <li><a href="/youtube.com/subscription_manager">Subscription Manager</a></li>
-        <li><a href="/youtube.com/settings">Settings</a></li>
-	<li><a href="/reddit/">Reddit</a></li>
+<div class="home">
+    <div class="home-hero">
+        <h1>Local Proxy</h1>
+        <p>Ringan, hemat data, tanpa iklan dan pelacak.</p>
+    </div>
+
+    <form class="home-reader" action="/read" method="get">
+        <input type="text" name="url" inputmode="url" placeholder="Tempel link artikel untuk Mode Baca…">
+        <button type="submit" class="button button-primary">Baca</button>
+    </form>
+
+    <ul class="home-grid">
+        <li><a class="home-tile tile-youtube" href="/youtube.com/subscriptions">
+            <span class="tile-icon">▶</span>
+            <span class="tile-title">Subscriptions</span>
+            <span class="tile-desc">Video terbaru dari channel yang Anda ikuti</span>
+        </a></li>
+        <li><a class="home-tile tile-reddit" href="/reddit/">
+            <span class="tile-icon">r/</span>
+            <span class="tile-title">Reddit</span>
+            <span class="tile-desc">Baca Reddit tanpa skrip dan pelacak</span>
+        </a></li>
+        <li><a class="home-tile tile-reader" href="/read">
+            <span class="tile-icon">¶</span>
+            <span class="tile-title">Mode Baca</span>
+            <span class="tile-desc">Artikel dari situs apa pun, versi ringan</span>
+        </a></li>
+        <li><a class="home-tile tile-files" href="/files/">
+            <span class="tile-icon">▤</span>
+            <span class="tile-title">File</span>
+            <span class="tile-desc">Unggah, unduh, dan putar file di server</span>
+        </a></li>
+        <li><a class="home-tile tile-lists" href="/youtube.com/playlists">
+            <span class="tile-icon">≡</span>
+            <span class="tile-title">Playlist Lokal</span>
+            <span class="tile-desc">Disimpan di perangkat server, bukan di Google</span>
+        </a></li>
+        <li><a class="home-tile tile-subs" href="/youtube.com/subscription_manager">
+            <span class="tile-icon">✓</span>
+            <span class="tile-title">Kelola Subscription</span>
+            <span class="tile-desc">Impor, tag, dan bisukan channel</span>
+        </a></li>
+        <li><a class="home-tile tile-settings" href="/youtube.com/settings">
+            <span class="tile-icon">⚙</span>
+            <span class="tile-title">Pengaturan</span>
+            <span class="tile-desc">Tema, resolusi video, kompresi</span>
+        </a></li>
     </ul>
+</div>
 {% endblock main %}

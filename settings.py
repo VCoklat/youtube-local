@@ -149,8 +149,27 @@ Defaults to -1, which means no default value is forced and the browser will set 
 
     ('default_resolution', {
         'type': int,
-        'default': 720,
+        'default': 360,
         'comment': '',
+        'options': [
+            (144, '144p'),
+            (240, '240p'),
+            (360, '360p'),
+            (480, '480p'),
+            (720, '720p'),
+            (1080, '1080p'),
+            (1440, '1440p'),
+            (2160, '2160p'),
+        ],
+        'category': 'playback',
+    }),
+
+    ('max_resolution', {
+        'label': 'Maximum resolution',
+        'type': int,
+        'default': 480,
+        'comment': '''Video sources above this resolution are not offered at all.
+Saves bandwidth and keeps old client devices from choking on large streams.''',
         'options': [
             (144, '144p'),
             (240, '240p'),
@@ -246,7 +265,7 @@ Defaults to -1, which means no default value is forced and the browser will set 
     ('compress_images', {
         'label': 'Compress images',
         'type': bool,
-        'default': False,
+        'default': True,
         'comment': '''Compress proxied images to reduce bandwidth usage.
 Requires Pillow (pip install Pillow). Has no effect if Pillow is not installed.''',
         'category': 'network',
@@ -258,17 +277,71 @@ Requires Pillow (pip install Pillow). Has no effect if Pillow is not installed.'
         'default': 70,
         'min': 1,
         'max': 100,
-        'comment': '''JPEG quality (1-100) used when compress_images is enabled.
+        'comment': '''JPEG/WebP quality (1-100) used when compress_images is enabled.
 Lower values reduce file size but also reduce image quality.''',
+        'category': 'network',
+    }),
+
+    ('image_webp', {
+        'label': 'Convert images to WebP',
+        'type': bool,
+        'default': True,
+        'comment': '''Send images as WebP to browsers that advertise WebP support
+(Accept: image/webp). Older browsers automatically get JPEG/PNG.''',
+        'category': 'network',
+    }),
+
+    ('image_max_width', {
+        'label': 'Maximum image width',
+        'type': int,
+        'default': 320,
+        'comment': '''Downscale proxied images wider than this many pixels (0 = never resize).
+Thumbnails are displayed at about 168-320 px, so 320 is usually enough.''',
+        'category': 'network',
+    }),
+
+    ('image_cache_mb', {
+        'label': 'Image cache size (MB)',
+        'type': int,
+        'default': 64,
+        'comment': '''In-memory cache for compressed images, so repeated thumbnails are not
+downloaded and recompressed again (0 = disabled).''',
         'category': 'network',
     }),
 
     ('enable_response_compression', {
         'label': 'Compress text responses',
         'type': bool,
-        'default': False,
-        'comment': '''Gzip-compress HTML, CSS, and JavaScript responses to reduce
+        'default': True,
+        'comment': '''Brotli/Gzip-compress HTML, CSS, and JavaScript responses to reduce
 bandwidth usage for the web interface.''',
+        'category': 'network',
+    }),
+
+    ('file_server', {
+        'label': 'File server (FileBrowser Quantum)',
+        'type': bool,
+        'default': True,
+        'comment': '''Start FileBrowser Quantum together with this program and serve it at /files/.
+Needs filebrowser.exe (Windows) or filebrowser (Linux) next to the program.''',
+        'category': 'network',
+    }),
+
+    ('file_server_path', {
+        'label': 'File server folder',
+        'type': str,
+        'default': '',
+        'comment': '''Folder shared by the file server. Empty = a "files" folder next to the settings.
+Applied only when filebrowser-data/config.yaml is created; edit that file afterwards.''',
+        'category': 'network',
+    }),
+
+    ('file_server_port', {
+        'label': 'File server internal port',
+        'type': int,
+        'default': 8091,
+        'comment': '''Internal port for FileBrowser (only listens on 127.0.0.1;
+other devices reach it through the main port at /files/).''',
         'category': 'network',
     }),
 
@@ -302,7 +375,7 @@ bandwidth usage for the web interface.''',
 
     ('font', {
         'type': int,
-        'default': 1,
+        'default': 5,
         'comment': '',
         'options': [
             (0, 'Browser default'),
@@ -310,6 +383,7 @@ bandwidth usage for the web interface.''',
             (2, 'Liberation Serif'),
             (3, 'Verdana'),
             (4, 'Tahoma'),
+            (5, 'System UI (modern)'),
         ],
         'category': 'interface',
     }),

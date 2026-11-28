@@ -12,3 +12,8 @@ latest-dist.zip
 *.7z
 *.zip
 *venv*
+
+.build-venv/
+build/
+dist/
+*.spec

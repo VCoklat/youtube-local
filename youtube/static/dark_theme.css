@@ -1,10 +1,20 @@
 body{
-    --interface-color: #333333;
-    --text-color: #cccccc;
-    --background-color: #000000;
-    --video-background-color: #080808;
-    --link-color-rgb: 34, 170, 255;
-    --visited-link-color-rgb: 119, 85, 255;
+    --interface-color: #17191d;
+    --surface-2-color: #22252b;
+    --text-color: #e4e6ea;
+    --muted-text-color: #9aa1ab;
+    --background-color: #0d0e10;
+    --video-background-color: #000000;
+    --border-color: #2c3037;
+    --header-color: #141619;
+    --header-text-color: #e4e6ea;
+    --accent-color: #ff4b42;
+    --accent-text-color: #ffffff;
+    --input-bg-color: #22252b;
+    --danger-bg: #3a1717; --danger-text: #ffb4b0; --danger-border: #5c2622;
+    --shadow: 0 1px 3px rgba(0,0,0,.5);
+    --link-color-rgb: 102, 178, 255;
+    --visited-link-color-rgb: 177, 151, 252;
 }
 
 a:link {
@@ -24,7 +34,7 @@ a:not([href]){
 }
 
 .setting-item{
-    background-color: #444444;
+    background-color: var(--surface-2-color);
 }
 
 
@@ -42,16 +52,14 @@ input,
 select,
 button[type=submit]{
     color: var(--text-color);
-    background-color: #444444;
-    border: 1px solid var(--text-color);
-    border-radius: 3px;
-    padding: 2px 3px;
+    background-color: var(--surface-2-color);
+    border: 1px solid var(--border-color);
 }
 .button:hover,
 input:hover,
 select:hover,
 button[type=submit]:hover{
-    background-color: #222222;
+    background-color: #2c3037;
 }
 
 input[type="checkbox"]{

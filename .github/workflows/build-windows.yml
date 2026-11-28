@@ -1,0 +1,75 @@
+name: Build Windows exe
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Build exe
+        run: >
+          pyinstaller --noconfirm --clean --onefile --console
+          --name youtube-local
+          --icon youtube/static/favicon.ico
+          --add-data "youtube/templates;youtube/templates"
+          --add-data "youtube/static;youtube/static"
+          --add-data "youtube/opensearch.xml;youtube"
+          --collect-submodules youtube
+          --collect-submodules gevent
+          --hidden-import readability
+          --hidden-import lxml.html
+          launcher.py
+
+      - name: Download FileBrowser Quantum
+        shell: pwsh
+        run: |
+          Invoke-WebRequest 'https://github.com/gtsteffaniak/filebrowser/releases/latest/download/filebrowser.zip' -OutFile fb.zip
+          Expand-Archive fb.zip fb
+          Get-ChildItem fb -Recurse -Filter filebrowser.exe | Select-Object -First 1 | Copy-Item -Destination dist\filebrowser.exe
+          Copy-Item README.md dist\README.md
+          Copy-Item LICENSE dist\LICENSE.txt
+
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\youtube-local.exe -ArgumentList '--no-browser' -PassThru
+          Start-Sleep -Seconds 8
+          $r = Invoke-WebRequest http://127.0.0.1:8080/https://youtube.com -UseBasicParsing
+          if ($r.StatusCode -ne 200) { exit 1 }
+          $r = Invoke-WebRequest http://127.0.0.1:8080/read -UseBasicParsing
+          if ($r.StatusCode -ne 200) { exit 1 }
+          $r = Invoke-WebRequest http://127.0.0.1:8080/files/ -UseBasicParsing
+          if ($r.StatusCode -ne 200) { exit 1 }
+          Stop-Process $p.Id
+          Get-Process filebrowser -ErrorAction SilentlyContinue | Stop-Process
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: youtube-local-windows
+          path: |
+            dist/youtube-local.exe
+            dist/filebrowser.exe
+            dist/README.md
+            dist/LICENSE.txt
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/youtube-local.exe
+            dist/filebrowser.exe

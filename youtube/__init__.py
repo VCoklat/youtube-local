@@ -73,14 +73,26 @@ _COMPRESSIBLE_MIMETYPES = (
     'application/xml',
 )
 
+def _accepts(accept_encoding, coding):
+    '''True if coding is listed in Accept-Encoding and not disabled (q=0).'''
+    for part in accept_encoding.split(','):
+        name, _, params = part.strip().partition(';')
+        if name.strip().lower() == coding:
+            params = params.replace(' ', '')
+            return not (params.startswith('q=0') and
+                        params.strip('q=0.') == '')
+    return False
+
+
 @yt_app.after_request
 def compress_response(response):
-    '''Gzip-compress text responses when the client supports it and the
-    enable_response_compression setting is active.'''
+    '''Brotli- (preferred) or gzip-compress text responses when the client
+    supports it and the enable_response_compression setting is active.'''
     if not settings.enable_response_compression:
         return response
     accept_encoding = request.headers.get('Accept-Encoding', '')
-    if 'gzip' not in accept_encoding:
+    use_br = util.have_brotli and _accepts(accept_encoding, 'br')
+    if not use_br and not _accepts(accept_encoding, 'gzip'):
         return response
     content_type = (response.content_type or '').split(';')[0].strip()
     if content_type not in _COMPRESSIBLE_MIMETYPES:
@@ -91,12 +103,20 @@ def compress_response(response):
     if response.direct_passthrough:
         return response
     data = response.get_data()
-    compressed = gzip.compress(data, compresslevel=6)
+    if len(data) < 512:
+        return response
+    if use_br:
+        # quality 5 is close to max ratio for HTML at a fraction of the CPU
+        compressed = util.brotli.compress(data, quality=5)
+        encoding = 'br'
+    else:
+        compressed = gzip.compress(data, compresslevel=6)
+        encoding = 'gzip'
     # Only use compressed version if it is actually smaller
     if len(compressed) >= len(data):
         return response
     response.set_data(compressed)
-    response.headers['Content-Encoding'] = 'gzip'
+    response.headers['Content-Encoding'] = encoding
     response.headers['Content-Length'] = len(compressed)
     response.headers['Vary'] = 'Accept-Encoding'
     return response
@@ -130,6 +150,7 @@ font_choices = {
     2: '"liberation serif", "times new roman", calibri, carlito, serif',
     3: 'verdana, sans-serif',
     4: 'tahoma, sans-serif',
+    5: 'system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif',
 }
 
 @yt_app.route('/shared.css')

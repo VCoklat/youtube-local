@@ -52,8 +52,12 @@ def get_video_sources(info, target_resolution):
     pair_sources = []
 
 
+    max_resolution = settings.max_resolution
     for fmt in info['formats']:
         if not all(fmt[attr] for attr in ('ext', 'url', 'itag')):
+            continue
+        # Never offer sources above the configured maximum resolution
+        if fmt.get('quality') and fmt['quality'] > max_resolution:
             continue
 
         # unified source
@@ -661,7 +665,8 @@ def get_watch_page(video_id=None):
     if (settings.route_tor == 2) or info['tor_bypass_used']:
         target_resolution = 240
     else:
-        target_resolution = settings.default_resolution
+        target_resolution = min(settings.default_resolution,
+                                settings.max_resolution)
 
     source_info = get_video_sources(info, target_resolution)
     uni_sources = source_info['uni_sources']

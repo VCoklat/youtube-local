@@ -62,6 +62,37 @@ The Youtube API is not used, so no keys or anything are needed. It uses the same
 * Video transcript
 * Supports all available video qualities: 144p through 2160p
 
+## Mode Baca (reader mode)
+
+Buka `http://localhost:8080/read`, tempel link artikel apa saja. Server mengambil
+isi utama halaman, membuang iklan/skrip/pelacak, dan mengirim teks bersih dengan
+gambar yang sudah dikecilkan (WebP/JPEG). Tambahkan `&img=0` untuk teks saja.
+Link di dalam artikel otomatis dibuka lewat mode baca juga.
+
+## File server (FileBrowser Quantum)
+
+Taruh `filebrowser.exe` dari [FileBrowser Quantum](https://github.com/gtsteffaniak/filebrowser/releases)
+di samping `youtube-local.exe` (build_exe.bat dan GitHub Actions melakukannya otomatis).
+Saat program dijalankan, FileBrowser ikut berjalan dan bisa dibuka di `http://<server>:8080/files/`
+lewat port yang sama, jadi cukup satu port untuk Tailscale/ZeroTier.
+
+- Folder yang dibagikan: `files` di samping settings (atur di Settings → *File server folder*
+  sebelum pertama kali dijalankan, atau ubah `filebrowser-data/config.yaml` setelahnya).
+- Login pertama: `admin` dengan password acak yang ditampilkan di konsol dan disimpan di
+  `filebrowser-data/admin-password.txt`. Setelah mengganti password di FileBrowser,
+  hapus baris `adminPassword` di `config.yaml` supaya tidak di-reset saat start.
+- FileBrowser hanya mendengarkan di 127.0.0.1; akses dari luar selalu lewat `/files/`.
+
+## Windows .exe
+
+- **Otomatis (GitHub):** push ke GitHub, buka tab *Actions* → *Build Windows exe* →
+  *Run workflow*. File `youtube-local.exe` muncul di bagian *Artifacts*.
+  Push tag `v1.0` dsb. untuk melampirkannya ke Release.
+- **Di PC sendiri:** pasang Python 3 dari python.org, lalu klik dua kali `build_exe.bat`.
+  Hasilnya di `dist\youtube-local.exe`.
+- Taruh file kosong `settings.txt` di samping `.exe` untuk mode portable
+  (pengaturan dan data disimpan di folder yang sama).
+
 ## Reddit-local (read-only)
 
 This project now includes a lightweight Reddit-local mode focused on privacy and performance.

@@ -1,0 +1,169 @@
+{% set page_title = title %}
+{% extends "base.html" %}
+{% block style %}
+    .reader-wrap{
+        max-width: 46rem;
+        margin: 1.5rem auto 0;
+        padding: 0 0.75rem;
+    }
+    .reader-form{
+        display: flex;
+        gap: 0.5rem;
+        flex-wrap: wrap;
+        background: var(--interface-color);
+        border: 1px solid var(--border-color);
+        border-radius: var(--radius-lg);
+        padding: 0.75rem;
+        box-shadow: var(--shadow);
+    }
+    .reader-form input[type="url"], .reader-form input[type="text"]{
+        flex: 1 1 16rem;
+        min-width: 0;
+        height: 2.5rem;
+        padding: 0 0.85rem;
+        font-size: 1rem;
+    }
+    .reader-form label.inline{
+        display: inline-flex; align-items: center; gap: 0.35rem;
+        font-size: 0.9rem; color: var(--muted-text-color);
+    }
+    .reader-hint{
+        color: var(--muted-text-color);
+        font-size: 0.9rem;
+        margin: 0.75rem 0.25rem;
+        line-height: 1.5;
+    }
+    .reader-error{
+        margin-top: 1rem;
+        padding: 0.75rem 1rem;
+        border-radius: var(--radius);
+        background: var(--danger-bg);
+        color: var(--danger-text);
+        border: 1px solid var(--danger-border);
+    }
+    .reader-toolbar{
+        display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center;
+        margin: 1.25rem 0 0.5rem;
+        font-size: 0.85rem; color: var(--muted-text-color);
+    }
+    .reader-toolbar .spacer{ flex: 1; }
+    .reader-chip{
+        display: inline-block;
+        padding: 0.15rem 0.6rem;
+        border-radius: 999px;
+        background: var(--surface-2-color);
+        border: 1px solid var(--border-color);
+    }
+    article.reader{
+        background: var(--interface-color);
+        border: 1px solid var(--border-color);
+        border-radius: var(--radius-lg);
+        padding: 1.25rem 1.4rem 1.75rem;
+        box-shadow: var(--shadow);
+        font-family: Georgia, "Times New Roman", serif;
+        font-size: var(--reader-size, 1.125rem);
+        line-height: 1.7;
+        overflow-wrap: break-word;
+    }
+    article.reader h1.reader-title{
+        font-family: inherit;
+        font-size: 1.75em;
+        line-height: 1.25;
+        font-weight: bold;
+        margin: 0 0 0.35em;
+    }
+    .reader-source{
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        font-size: 0.8rem;
+        color: var(--muted-text-color);
+        margin-bottom: 1.25rem;
+    }
+    article.reader h2, article.reader h3, article.reader h4{
+        line-height: 1.3; margin: 1.4em 0 0.5em;
+    }
+    article.reader p{ margin: 0 0 1em; }
+    article.reader img{
+        display: block; max-width: 100%; height: auto;
+        margin: 1em auto; border-radius: var(--radius);
+    }
+    article.reader figure{ margin: 1em 0; }
+    article.reader figcaption{
+        font-size: 0.8em; color: var(--muted-text-color); text-align: center;
+    }
+    article.reader blockquote{
+        margin: 1em 0; padding: 0.25em 1em;
+        border-left: 4px solid var(--accent-color);
+        color: var(--muted-text-color);
+    }
+    article.reader pre{
+        overflow-x: auto; padding: 0.75em;
+        background: var(--surface-2-color); border-radius: var(--radius);
+        font-size: 0.85em; line-height: 1.45;
+    }
+    article.reader table{ border-collapse: collapse; display: block; overflow-x: auto; }
+    article.reader td, article.reader th{ border: 1px solid var(--border-color); padding: 0.3em 0.5em; }
+    @media (max-width: 500px){
+        .reader-wrap{ padding: 0 0.35rem; margin-top: 0.75rem; }
+        article.reader{ padding: 1rem 0.9rem 1.25rem; border-radius: var(--radius); }
+    }
+{% endblock style %}
+
+{% block main %}
+<div class="reader-wrap">
+    <form class="reader-form" action="/read" method="get">
+        <input type="text" name="url" inputmode="url" value="{{ url or '' }}"
+               placeholder="Tempel alamat artikel, mis. https://contoh.com/berita"
+               {{ "autofocus" if not article else "" }}>
+        <label class="inline"><input type="checkbox" name="img" value="0" {{ "checked" if (article and not with_images) else "" }}> Teks saja</label>
+        <button type="submit" class="button button-primary">Baca</button>
+    </form>
+
+    {% if error %}
+        <div class="reader-error" role="alert">{{ error }}</div>
+    {% endif %}
+
+    {% if article %}
+        <div class="reader-toolbar">
+            <span class="reader-chip">± {{ read_minutes }} menit baca</span>
+            <span class="reader-chip">{{ image_count }} gambar</span>
+            <span class="reader-chip">halaman asli {{ original_kb }} KB</span>
+            <span class="spacer"></span>
+            {% if with_images %}
+                <a class="button" href="/read?img=0&url={{ url|urlencode }}">Teks saja</a>
+            {% else %}
+                <a class="button" href="/read?url={{ url|urlencode }}">Dengan gambar</a>
+            {% endif %}
+            <button type="button" class="button" id="font-down" hidden>A−</button>
+            <button type="button" class="button" id="font-up" hidden>A+</button>
+        </div>
+        <article class="reader" id="reader-article">
+            <h1 class="reader-title">{{ article_title }}</h1>
+            <div class="reader-source">{{ host }} · <a href="{{ url }}" rel="noreferrer noopener">buka halaman asli</a></div>
+            {{ article|safe }}
+        </article>
+        <script>
+        (function(){
+            var art = document.getElementById('reader-article');
+            var size = 1.125;
+            try { size = parseFloat(localStorage.getItem('readerSize')) || size; } catch(e) {}
+            function apply(){
+                art.style.setProperty('--reader-size', size + 'rem');
+                try { localStorage.setItem('readerSize', size); } catch(e) {}
+            }
+            apply();
+            var up = document.getElementById('font-up'), down = document.getElementById('font-down');
+            up.hidden = down.hidden = false;
+            up.onclick = function(){ size = Math.min(1.75, size + 0.125); apply(); };
+            down.onclick = function(){ size = Math.max(0.875, size - 0.125); apply(); };
+        })();
+        </script>
+    {% else %}
+        <p class="reader-hint">
+            Mode baca mengambil isi utama halaman dan membuang iklan, skrip, pelacak,
+            dan menu, lalu mengirim teks bersih dengan gambar yang sudah dikecilkan.
+            Ukuran halaman biasanya turun dari beberapa MB menjadi puluhan KB.
+            Link di dalam artikel akan otomatis dibuka lewat mode baca juga.
+        </p>
+    {% endif %}
+</div>
+{% endblock main %}

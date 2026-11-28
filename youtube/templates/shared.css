@@ -493,3 +493,319 @@ h1{
 
 
 
+
+
+/* ==========================================================================
+   Modern UI layer
+   Uses only CSS features that already work in the browsers this app
+   supports (CSS variables, flexbox, grid). No web fonts, no images:
+   costs zero extra bandwidth.
+   ========================================================================== */
+html{
+    --radius: 8px;
+    --radius-lg: 12px;
+    -webkit-text-size-adjust: 100%;
+}
+body{
+    line-height: 1.4;
+}
+a:link{ color: rgb(var(--link-color-rgb)); }
+a:visited{ color: rgb(var(--visited-link-color-rgb)); }
+
+/* ---- header ---- */
+header{
+    background-color: var(--header-color);
+    border-bottom: 1px solid var(--border-color);
+    box-shadow: var(--shadow);
+    position: -webkit-sticky;
+    position: sticky;
+    top: 0;
+    z-index: 10;
+}
+#home-link, #local-playlists{
+    color: var(--header-text-color) !important;
+    font-weight: 700;
+    text-decoration: none;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+}
+#home-link::before{
+    content: "";
+    display: inline-block;
+    width: 0; height: 0;
+    margin-right: 7px;
+    vertical-align: -1px;
+    border-style: solid;
+    border-width: 6px 0 6px 10px;
+    border-color: transparent transparent transparent var(--accent-color);
+}
+#site-search .search-box,
+#playlist-name-selection{
+    height: 36px;
+    padding: 0 14px;
+    border-radius: 999px;
+    border: 1px solid var(--border-color);
+    background-color: var(--input-bg-color);
+    color: var(--text-color);
+    font-size: 0.95rem;
+    outline: none;
+}
+#site-search .search-box:focus,
+#playlist-name-selection:focus{
+    border-color: var(--accent-color);
+    box-shadow: 0 0 0 3px rgba(229, 49, 43, .18);
+}
+#site-search .search-button,
+#site-search .filter-dropdown-toggle-button,
+#site-search .playlist-form-toggle-button,
+#playlist-add-button, #item-selection-reset{
+    height: 36px;
+}
+#site-search .search-button{
+    background-color: var(--accent-color);
+    border-color: var(--accent-color);
+    color: var(--accent-text-color);
+}
+#site-search .search-button:hover{ filter: brightness(1.08); background-color: var(--accent-color); }
+#site-search .filter-dropdown-content{
+    border: 1px solid var(--border-color);
+    border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+    padding: 4px 14px 14px;
+    box-shadow: 0 8px 24px rgba(0,0,0,.18);
+    gap: 4px 10px;
+    font-size: 0.9rem;
+}
+#site-search .filter-dropdown-content h3{
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: .06em;
+    color: var(--muted-text-color);
+    margin-top: 10px;
+}
+
+/* ---- buttons & form controls ---- */
+.button,
+button[type=submit]:not([class*="plyr"]){
+    min-height: 32px;
+    padding: 0 14px;
+    border-radius: 999px;
+    border: 1px solid var(--border-color);
+    background-color: var(--surface-2-color);
+    color: var(--text-color);
+    font-size: 0.875rem;
+    font-weight: 500;
+    font-family: inherit;
+    text-decoration: none;
+    cursor: pointer;
+    transition: background-color .15s, border-color .15s;
+}
+a.button:link, a.button:visited{ color: var(--text-color); }
+.button:hover,
+button[type=submit]:not([class*="plyr"]):hover{
+    background-color: var(--border-color);
+}
+.button:active{ top: 0; box-shadow: none; }
+.button.button-primary, button.button-primary,
+a.button-primary:link, a.button-primary:visited{
+    background-color: var(--accent-color) !important;
+    border-color: var(--accent-color) !important;
+    color: var(--accent-text-color) !important;
+}
+.button.button-primary:hover, button.button-primary:hover{ background-color: var(--accent-color); filter: brightness(1.08); }
+input[type=text], input[type=url], input[type=search], input[type=number],
+select, textarea{
+    border-radius: var(--radius);
+    border: 1px solid var(--border-color);
+    background-color: var(--input-bg-color);
+    color: var(--text-color);
+    font-family: inherit;
+}
+input[type="checkbox"], input[type="radio"]{
+    accent-color: var(--accent-color);
+}
+
+/* ---- main content ---- */
+main{
+    padding: 12px 12px 28px;
+}
+.item{
+    color: var(--muted-text-color);
+    background-color: transparent;
+}
+.item-grid{
+    gap: 16px 14px;
+}
+.item-grid > *, .item-grid > .playlist-item-box{
+    margin: 0;
+}
+.item-list{
+    grid-row-gap: 14px;
+}
+.thumbnail-box{
+    border-radius: var(--radius);
+    overflow: hidden;
+    background-color: var(--surface-2-color);
+}
+.thumbnail-img{
+    transition: transform .2s;
+}
+.item-box:hover .thumbnail-img{
+    transform: scale(1.03);
+}
+.video-item .thumbnail-info{
+    bottom: 5px;
+    right: 5px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    opacity: .88;
+}
+.item-metadata{
+    padding-top: 6px;
+}
+.horizontal-item-box .item-metadata{
+    padding-top: 0;
+    padding-left: 6px;
+}
+.item .title{
+    font-size: 0.95rem;
+    font-weight: 600;
+    line-height: 1.3em;
+    max-height: 2.6em;
+    margin-bottom: 3px;
+}
+.stats{
+    font-size: 0.8rem;
+    color: var(--muted-text-color);
+}
+.page-button, .sort-button{
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius);
+    background-color: var(--interface-color);
+    text-decoration: none;
+}
+.page-button-row .page-button{ margin: 10px 3px 0; }
+#error-box, #error-message{
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
+    padding: 16px 18px;
+    box-shadow: var(--shadow);
+}
+#message-box{
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
+    box-shadow: 0 10px 30px rgba(0,0,0,.25);
+}
+.setting-item{
+    border-radius: var(--radius);
+}
+
+/* ---- Reddit-local cards follow the theme ---- */
+.reddit-card{
+    background-color: var(--interface-color);
+    border: 1px solid var(--border-color) !important;
+    border-radius: var(--radius-lg) !important;
+    box-shadow: var(--shadow);
+}
+.reddit-comment{ border-left-color: var(--border-color) !important; }
+.reddit-thumb, .reddit-media{ border-radius: var(--radius); }
+
+/* ---- home dashboard ---- */
+.home{
+    max-width: 880px;
+    margin: 28px auto 0;
+}
+.home-hero{
+    text-align: center;
+    margin-bottom: 22px;
+}
+.home-hero h1{
+    font-size: 1.6rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+}
+.home-hero p{
+    color: var(--muted-text-color);
+    margin: 6px 0 0;
+}
+.home-reader{
+    display: flex;
+    gap: 8px;
+    margin: 0 auto 26px;
+    max-width: 640px;
+}
+.home-reader input{
+    flex: 1;
+    min-width: 0;
+    height: 42px;
+    padding: 0 16px;
+    border-radius: 999px !important;
+    font-size: 1rem;
+}
+.home-reader .button{ min-height: 42px; padding: 0 20px; }
+.home-grid{
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    gap: 12px;
+    padding: 0;
+    margin: 0;
+    list-style: none;
+}
+.home-tile{
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    height: 100%;
+    padding: 16px 16px 14px;
+    background-color: var(--interface-color);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow);
+    text-decoration: none;
+    transition: border-color .15s, transform .15s;
+}
+.home-tile:hover{
+    border-color: var(--accent-color);
+    transform: translateY(-1px);
+}
+.home-tile .tile-icon{
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px; height: 34px;
+    margin-bottom: 6px;
+    border-radius: 10px;
+    font-size: 1.05rem;
+    font-weight: 700;
+    color: var(--accent-text-color);
+    background-color: var(--accent-color);
+}
+.home-tile .tile-title{
+    color: var(--text-color);
+    font-weight: 650;
+    font-size: 1rem;
+}
+.home-tile .tile-desc{
+    color: var(--muted-text-color);
+    font-size: 0.82rem;
+    line-height: 1.35;
+}
+.tile-reddit .tile-icon{ background-color: #ff5700; }
+.tile-reader .tile-icon{ background-color: #2f80ed; }
+.tile-lists .tile-icon{ background-color: #7b61ff; }
+.tile-subs .tile-icon{ background-color: #10a37f; }
+.tile-files .tile-icon{ background-color: #d97706; }
+.tile-settings .tile-icon{ background-color: #6b7280; }
+
+@media (max-width: 500px){
+    main{ padding: 8px 8px 24px; }
+    .home{ margin-top: 14px; }
+    .home-hero h1{ font-size: 1.3rem; }
+    .home-grid{ grid-template-columns: 1fr 1fr; gap: 8px; }
+    .home-tile{ padding: 12px; }
+    .home-tile .tile-desc{ display: none; }
+}
+@media (prefers-reduced-motion: reduce){
+    *{ transition: none !important; }
+}
