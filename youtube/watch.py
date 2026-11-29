@@ -1,3 +1,4 @@
+import random
 import youtube
 from youtube import yt_app
 from youtube import util, comments, local_playlist, yt_data_extract
@@ -338,10 +339,84 @@ def _add_to_error(info, key, additional_message):
     else:
         info[key] = additional_message
 
+_CPN_CHARS = ('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+              '0123456789-_')
+
+# Tried in order until one returns playable stream URLs (same idea as
+# FreeTube Web). VisionOS and Android VR give direct, unthrottled URLs;
+# tv_embedded and web need the JS player for signatures but are a fallback.
+PLAYER_CLIENTS = ('visionos', 'android_vr', 'tv_embedded', 'web')
+
+
 def fetch_player_response(client, video_id):
+    cpn = ''.join(random.choice(_CPN_CHARS) for _ in range(16))
     return util.call_youtube_api(client, 'player', {
         'videoId': video_id,
+        'cpn': cpn,
+        'contentCheckOk': True,
+        'racyCheckOk': True,
     })
+
+
+def _has_streams(player_response_json):
+    try:
+        pr = json.loads(player_response_json)
+    except (TypeError, ValueError):
+        return False, ''
+    streaming = pr.get('streamingData') or {}
+    reason = ((pr.get('playabilityStatus') or {}).get('reason') or '')
+    has = bool(streaming.get('formats') or streaming.get('adaptiveFormats')
+               or streaming.get('hlsManifestUrl'))
+    return has, reason
+
+
+def _fetch_player_from_watch_page(video_id):
+    '''Last resort: ytInitialPlayerResponse embedded in the desktop page.'''
+    html = util.fetch_url(
+        'https://www.youtube.com/watch?v=' + video_id + '&bpctr=9999999999',
+        headers=(('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                  'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 '
+                  'Safari/537.36'),
+                 ('Accept-Language', 'en-US,en;q=0.9')),
+        debug_name='watch_page_player',
+        report_text='Fetched desktop watch page for player response',
+    ).decode('utf-8', 'replace')
+    match = re.search(r'ytInitialPlayerResponse\s*=\s*({.+?});'
+                      r'(?:var\s|</script>)', html, re.S)
+    return match.group(1) if match else None
+
+
+def fetch_player_with_fallback(video_id, clients=PLAYER_CLIENTS):
+    '''Try each InnerTube client until one returns streams. If YouTube
+    answers with a bot check, get a fresh visitorData once and keep going.
+    Returns the best player response JSON string found.'''
+    last_response = None
+    visitor_reset = False
+    for client in clients:
+        try:
+            response = fetch_player_response(client, video_id)
+        except Exception as e:
+            print('Player client', client, 'failed:', e)
+            continue
+        has, reason = _has_streams(response)
+        if has:
+            if client != clients[0]:
+                print('Got streams with fallback client', client)
+            return response
+        print('Player client', client, 'gave no streams:', reason)
+        last_response = last_response or response
+        if not visitor_reset and ('bot' in reason.lower()
+                                  or 'sign in' in reason.lower()):
+            util.reset_visitor_data()
+            visitor_reset = True
+    try:
+        page_response = _fetch_player_from_watch_page(video_id)
+        if page_response and _has_streams(page_response)[0]:
+            print('Got streams from desktop watch page')
+            return page_response
+    except Exception as e:
+        print('Watch page fallback failed:', e)
+    return last_response or '{}'
 
 def fetch_watch_page_info(video_id, playlist_id, index):
     # bpctr=9999999999 will bypass are-you-sure dialogs for controversial
@@ -370,7 +445,7 @@ def extract_info(video_id, use_invidious, playlist_id=None, index=None):
         gevent.spawn(fetch_watch_page_info, video_id, playlist_id, index),
 
 
-        gevent.spawn(fetch_player_response, 'visionos', video_id)
+        gevent.spawn(fetch_player_with_fallback, video_id)
     )
     gevent.joinall(tasks)
     util.check_gevent_exceptions(*tasks)
@@ -384,7 +459,8 @@ def extract_info(video_id, use_invidious, playlist_id=None, index=None):
             print('Age restricted video, retrying')
         else:
             print('Player urls missing, retrying')
-        player_response = fetch_player_response('tv_embedded', video_id)
+        player_response = fetch_player_with_fallback(
+            video_id, ('tv_embedded', 'web', 'android_vr'))
         yt_data_extract.update_with_new_urls(info, player_response)
 
     # signature decryption

@@ -1,6 +1,7 @@
 import settings
 import socks, sockshandler
 import gzip
+import copy
 import io
 try:
     import brotli
@@ -870,6 +871,7 @@ INNERTUBE_CLIENTS = {
     },
     'android_vr': {
         'INNERTUBE_API_KEY': 'AIzaSyA8eiZmM1FaDVjRy-df2KTyQ_vz_yYM39w',
+        'INNERTUBE_HOST': 'youtubei.googleapis.com',
         'INNERTUBE_CONTEXT': {
             'client': {
                 'clientName': 'ANDROID_VR',
@@ -886,16 +888,23 @@ INNERTUBE_CLIENTS = {
         'REQUIRE_JS_PLAYER': False,
     },
     'visionos': {
+        # Same profile as FreeTube Web (sw.js): unthrottled direct URLs and
+        # currently the client least affected by "confirm you're not a bot"
         'INNERTUBE_API_KEY': 'AIzaSyA8eiZmM1FaDVjRy-df2KTyQ_vz_yYM39w',
+        'INNERTUBE_HOST': 'youtubei.googleapis.com',
         'INNERTUBE_CONTEXT': {
             'client': {
                 'clientName': 'VISIONOS',
-                'clientVersion': '1.02',
+                'clientVersion': '1.04',
+                'clientScreen': 'WATCH',
+                'platform': 'MOBILE',
                 'deviceMake': 'Apple',
                 'deviceModel': 'RealityDevice17,1',
-                'userAgent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15',
+                'userAgent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
                 'osName': 'visionOS',
-                'osVersion': '26.5.23O471',
+                'osVersion': '26.6.0.23O770',
+                'hl': 'en',
+                'gl': 'US',
             },
         },
         'INNERTUBE_CONTEXT_CLIENT_NAME': 101,
@@ -903,11 +912,45 @@ INNERTUBE_CLIENTS = {
     },
 }
 
-def get_visitor_data():
-    visitor_data = None
-    visitor_data_cache = os.path.join(settings.data_dir, 'visitorData.txt')
+def _visitor_data_cache_path():
     if not os.path.exists(settings.data_dir):
         os.makedirs(settings.data_dir)
+    return os.path.join(settings.data_dir, 'visitorData.txt')
+
+
+def reset_visitor_data():
+    '''Forget the cached visitorData (e.g. after a bot check) so the next
+    request gets a fresh visitor identity.'''
+    try:
+        os.remove(_visitor_data_cache_path())
+        print('visitor_data cache cleared')
+    except OSError:
+        pass
+
+
+def _fetch_visitor_data_api():
+    '''Ask InnerTube for a fresh visitor id (what FreeTube Web does).'''
+    client = INNERTUBE_CLIENTS['visionos']['INNERTUBE_CONTEXT']['client']
+    data = json.dumps({'context': {'client': {
+        'clientName': client['clientName'],
+        'clientVersion': client['clientVersion'],
+        'hl': 'en', 'gl': 'US',
+    }}})
+    content = fetch_url(
+        'https://youtubei.googleapis.com/youtubei/v1/visitor_id'
+        '?prettyPrint=false', data=data,
+        headers=(('Content-Type', 'application/json'),
+                 ('X-Goog-Api-Format-Version', '2'),
+                 ('User-Agent', client['userAgent'])),
+        report_text='Got visitor_data from visitor_id endpoint',
+        debug_name='visitor_id')
+    response = json.loads(content.decode('utf-8'))
+    return (response.get('responseContext') or {}).get('visitorData')
+
+
+def get_visitor_data():
+    visitor_data = None
+    visitor_data_cache = _visitor_data_cache_path()
     if os.path.isfile(visitor_data_cache):
         with open(visitor_data_cache, 'r') as file:
             print('Getting visitor_data from cache')
@@ -917,20 +960,32 @@ def get_visitor_data():
         if file_age > max_age:
             print('visitor_data cache is too old. Removing file...')
             os.remove(visitor_data_cache)
-        return visitor_data
+        if visitor_data:
+            return visitor_data
 
-    print('Fetching youtube homepage to get visitor_data')
-    yt_homepage = 'https://www.youtube.com'
-    yt_resp = fetch_url(yt_homepage, headers={'User-Agent': mobile_user_agent}, report_text='Getting youtube homepage')
-    visitor_data_re = r'''"visitorData":\s*?"(.+?)"'''
-    visitor_data_match = re.search(visitor_data_re, yt_resp.decode())
-    if visitor_data_match:
-        visitor_data = visitor_data_match.group(1)
+    try:
+        visitor_data = _fetch_visitor_data_api()
+    except Exception as e:
+        print('visitor_id endpoint failed:', e)
+        visitor_data = None
+
+    if not visitor_data:
+        print('Fetching youtube homepage to get visitor_data')
+        try:
+            yt_resp = fetch_url('https://www.youtube.com',
+                                headers={'User-Agent': mobile_user_agent},
+                                report_text='Getting youtube homepage')
+            match = re.search(r'''"visitorData":\s*?"(.+?)"''',
+                              yt_resp.decode())
+            if match:
+                visitor_data = match.group(1)
+        except Exception as e:
+            print('Unable to get visitor_data from homepage:', e)
+
+    if visitor_data:
         print(f'Got visitor_data: {len(visitor_data)}')
         with open(visitor_data_cache, 'w') as file:
-            print('Saving visitor_data cache...')
             file.write(visitor_data)
-        return visitor_data
     else:
         print('Unable to get visitor_data value')
     return visitor_data
@@ -943,13 +998,23 @@ def call_youtube_api(client, api, data):
     user_agent = context['client'].get('userAgent') or mobile_user_agent
     visitor_data = get_visitor_data()
 
-    url = 'https://' + host + '/youtubei/v1/' + api + '?key=' + key
+    url = ('https://' + host + '/youtubei/v1/' + api + '?key=' + key
+           + '&prettyPrint=false')
+    context = copy.deepcopy(context)
     if visitor_data:
         context['client'].update({'visitorData': visitor_data})
+    context.setdefault('request', {'internalExperimentFlags': [],
+                                   'useSsl': True})
+    context.setdefault('user', {'lockedSafetyMode': False})
     data['context'] = context
 
     data = json.dumps(data)
-    headers = (('Content-Type', 'application/json'),('User-Agent', user_agent))
+    headers = (('Content-Type', 'application/json'),
+               ('User-Agent', user_agent),
+               ('X-Goog-Api-Format-Version', '2'),
+               ('X-Youtube-Client-Name',
+                str(client_params['INNERTUBE_CONTEXT_CLIENT_NAME'])),
+               ('X-Youtube-Client-Version', context['client']['clientVersion']))
     if visitor_data:
         headers = ( *headers, ('X-Goog-Visitor-Id', visitor_data ))
     response = fetch_url(
