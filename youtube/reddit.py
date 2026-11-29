@@ -1,4 +1,8 @@
+import base64
 import json
+import random
+import string
+import time
 import urllib.parse
 import urllib.request
 
@@ -107,13 +111,105 @@ def _load_json_or_error(content):
         ) from exc
 
 
+BROWSER_USER_AGENT = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                      'AppleWebKit/537.36 (KHTML, like Gecko) '
+                      'Chrome/130.0.0.0 Safari/537.36')
+# Reddit blocks (403 "Blocked") many anonymous .json requests, depending on
+# User-Agent and IP. Try several routes before giving up.
+FALLBACK_HOSTS = ('https://www.reddit.com', 'https://old.reddit.com')
+
+_oauth_token = {'value': None, 'expires': 0}
+_oauth_device_id = None
+
+
+def _get_oauth_token():
+    '''App-only OAuth token for the user's own Reddit "installed app"
+    (settings.reddit_client_id). Returns None when not configured.'''
+    global _oauth_device_id
+    client_id = (settings.reddit_client_id or '').strip()
+    if not client_id:
+        return None
+    if _oauth_token['value'] and time.time() < _oauth_token['expires'] - 60:
+        return _oauth_token['value']
+    if _oauth_device_id is None:
+        _oauth_device_id = ''.join(
+            random.choice(string.ascii_letters + string.digits)
+            for _ in range(30))
+    body = urllib.parse.urlencode({
+        'grant_type': 'https://oauth.reddit.com/grants/installed_client',
+        'device_id': _oauth_device_id,
+    }).encode()
+    basic = base64.b64encode((client_id + ':').encode()).decode()
+    content = util.fetch_url(
+        'https://www.reddit.com/api/v1/access_token', data=body,
+        headers=(('User-Agent', REDDIT_USER_AGENT),
+                 ('Authorization', 'Basic ' + basic),
+                 ('Content-Type', 'application/x-www-form-urlencoded')),
+        use_tor=False, report_text='Got Reddit OAuth token')
+    token_data = json.loads(content.decode('utf-8'))
+    _oauth_token['value'] = token_data.get('access_token')
+    _oauth_token['expires'] = time.time() + int(token_data.get('expires_in',
+                                                               3600))
+    return _oauth_token['value']
+
+
+def _oauth_url(path, params=None):
+    if not path.startswith('/'):
+        path = '/' + path
+    if path.endswith('.json'):
+        path = path[:-5]
+    url = 'https://oauth.reddit.com' + path
+    if params:
+        encoded = urllib.parse.urlencode(params)
+        if encoded:
+            url += '?' + encoded
+    return url
+
+
 def fetch_reddit_json(path, params=None):
-    payload = util.fetch_url(
-        _full_json_url(path, params=params),
-        headers=_json_headers(),
-        use_tor=False,
-    )
-    return _load_json_or_error(payload)
+    attempts = []
+    try:
+        token = _get_oauth_token()
+    except Exception as e:
+        print('Reddit OAuth failed:', e)
+        token = None
+    if token:
+        attempts.append(('oauth', _oauth_url(path, params), (
+            ('User-Agent', REDDIT_USER_AGENT),
+            ('Authorization', 'Bearer ' + token),
+            ('Accept', 'application/json'))))
+    for host in FALLBACK_HOSTS:
+        url = _full_json_url(path, params=params).replace(REDDIT_JSON_BASE,
+                                                          host, 1)
+        attempts.append((host, url, (
+            ('User-Agent', BROWSER_USER_AGENT),
+            ('Accept', 'application/json, text/plain, */*'),
+            ('Accept-Language', 'en-US,en;q=0.9'))))
+    # original identifying UA last, some IPs only accept that one
+    attempts.append(('www+ua', _full_json_url(path, params=params),
+                     _json_headers()))
+
+    last_error = None
+    for name, url, headers in attempts:
+        try:
+            payload = util.fetch_url(url, headers=headers, use_tor=False)
+            return _load_json_or_error(payload)
+        except util.FetchError as e:
+            last_error = e
+            print('Reddit route', name, 'failed:', e)
+            if e.code not in ('403', '429', '401', '502'):
+                break
+            if name == 'oauth' and e.code == '401':
+                _oauth_token['value'] = None
+    code = getattr(last_error, 'code', '502') or '502'
+    hint = ('Reddit memblokir permintaan dari alamat IP ini (HTTP %s). '
+            'Solusi paling andal: buat aplikasi Reddit gratis bertipe '
+            '"installed app" di https://www.reddit.com/prefs/apps, lalu isi '
+            'client ID-nya di Settings -> Reddit client ID.' % code)
+    if token:
+        hint = ('Reddit menolak permintaan (HTTP %s) meskipun memakai OAuth. '
+                'Coba lagi beberapa menit lagi.' % code)
+    raise util.FetchError(code, reason='Blocked', error_message=hint)
 
 
 def _is_allowed_media_host(hostname):

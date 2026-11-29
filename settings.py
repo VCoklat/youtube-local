@@ -318,6 +318,16 @@ bandwidth usage for the web interface.''',
         'category': 'network',
     }),
 
+    ('reddit_client_id', {
+        'label': 'Reddit client ID',
+        'type': str,
+        'default': '',
+        'comment': '''Optional. Fixes "403 Blocked" from Reddit. Create a free app of type
+"installed app" at https://www.reddit.com/prefs/apps (redirect uri can be
+http://localhost) and paste the ID shown under the app name here.''',
+        'category': 'network',
+    }),
+
     ('file_server', {
         'label': 'File server (FileBrowser Quantum)',
         'type': bool,

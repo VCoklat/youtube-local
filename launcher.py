@@ -8,8 +8,49 @@
 import os
 import sys
 
+import shutil
+
+
+def make_portable(app_dir):
+    '''The .exe always runs portable: everything lives next to it.
+    On the first run, data from the old non-portable location
+    (~/.youtube-local) is copied over once; the old folder is left untouched.'''
+    if os.path.isfile(os.path.join(app_dir, 'settings.txt')):
+        return
+    old_dir = os.path.join(os.path.expanduser('~'), '.youtube-local')
+    if os.path.isdir(old_dir):
+        print('Memindahkan data lama dari', old_dir, '...')
+        for name in ('settings.txt', 'data', 'filebrowser-data', 'files'):
+            src, dst = os.path.join(old_dir, name), os.path.join(app_dir, name)
+            if not os.path.exists(src) or os.path.exists(dst):
+                continue
+            try:
+                if os.path.isdir(src):
+                    shutil.copytree(src, dst)
+                else:
+                    shutil.copy2(src, dst)
+            except OSError as e:
+                print('  gagal menyalin', name + ':', e)
+        # FileBrowser config holds absolute paths to the old folder
+        config = os.path.join(app_dir, 'filebrowser-data', 'config.yaml')
+        if os.path.isfile(config):
+            with open(config, encoding='utf-8') as f:
+                text = f.read()
+            for old, new in ((old_dir, app_dir),
+                             (old_dir.replace('\\', '\\\\'),
+                              app_dir.replace('\\', '\\\\'))):
+                text = text.replace(old, new)
+            with open(config, 'w', encoding='utf-8') as f:
+                f.write(text)
+        print('Selesai. Folder lama boleh dihapus:', old_dir)
+    if not os.path.isfile(os.path.join(app_dir, 'settings.txt')):
+        open(os.path.join(app_dir, 'settings.txt'), 'a').close()
+
+
 if getattr(sys, 'frozen', False):
-    os.chdir(os.path.dirname(sys.executable))
+    APP_DIR = os.path.dirname(os.path.abspath(sys.executable))
+    os.chdir(APP_DIR)
+    make_portable(APP_DIR)
 
 from gevent import monkey
 monkey.patch_all()
